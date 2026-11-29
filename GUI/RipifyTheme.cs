@@ -14,6 +14,9 @@ using System.Windows.Forms;
 
 namespace Ripify.GUI
 {
+    // Theme: RIPVinyl Red Accent
+    // Site: https://voidtechstudios.us/
+    // Copyright © 2026 Void Tech Studios
     public static class RipPalette
     {
         public static readonly Color BgVinyl = Color.FromArgb(10, 10, 12);
@@ -328,6 +331,31 @@ namespace Ripify.GUI
             Text = "RIPIFY";
         }
 
+        [DllImport("user32.dll")]
+        private static extern bool ReleaseCapture();
+
+        [DllImport("user32.dll")]
+        private static extern nint SendMessage(nint hWnd, int msg, nint wParam, nint lParam);
+
+        private const int WM_NCLBUTTONDOWN = 0xA1;
+        private const int HT_CAPTION = 0x2;
+
+        internal static void BeginWindowDrag(Control source)
+        {
+            Form? form = source.FindForm();
+            if (form is null || form.WindowState == FormWindowState.Maximized) return;
+
+            ReleaseCapture();
+            SendMessage(form.Handle, WM_NCLBUTTONDOWN, new nint(HT_CAPTION), nint.Zero);
+
+            if (source.Parent is RipWindowContainer container && container.SmartBounds)
+            {
+                Rectangle wa = Screen.FromControl(form).WorkingArea;
+                int x = Math.Clamp(form.Location.X, wa.X, Math.Max(wa.X, wa.Right - form.Width));
+                int y = Math.Clamp(form.Location.Y, wa.Y, Math.Max(wa.Y, wa.Bottom - form.Height));
+                form.Location = new Point(x, y);
+            }
+        }
         protected override void OnHandleCreated(EventArgs e)
         {
             if (_doneCreation && Parent != null)
@@ -607,7 +635,49 @@ namespace Ripify.GUI
         protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
         protected override void OnMouseEnter(EventArgs e) { _isHovered = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { _isHovered = false; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnClick(EventArgs e) { Selected = true; base.OnClick(e); }
+        private bool _leftDown;
+        private bool _draggedWindow;
+        private Point _mouseDownPt;
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                _leftDown = true;
+                _draggedWindow = false;
+                _mouseDownPt = e.Location;
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (_leftDown && (Math.Abs(e.X - _mouseDownPt.X) >= 6 || Math.Abs(e.Y - _mouseDownPt.Y) >= 6))
+            {
+                _leftDown = false;
+                _draggedWindow = true;
+                RipWindowContainer.BeginWindowDrag(this);
+                return;
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            _leftDown = false;
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnClick(EventArgs e)
+        {
+            if (_draggedWindow)
+            {
+                _draggedWindow = false;
+                return;
+            }
+            Selected = true;
+            base.OnClick(e);
+        }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -1666,6 +1736,803 @@ namespace Ripify.GUI
                 _trackRect = Rectangle.Empty;
                 _thumbRect = Rectangle.Empty;
             }
+        }
+    }
+
+    public class RipComboBox : ComboBox
+    {
+        public RipComboBox()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            DrawMode = DrawMode.OwnerDrawFixed;
+            DropDownStyle = ComboBoxStyle.DropDownList;
+            BackColor = RipPalette.SurfaceElevated;
+            ForeColor = RipPalette.TextPrimary;
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+            ItemHeight = 24;
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            base.OnEnabledChanged(e);
+            Cursor = Enabled ? Cursors.Hand : Cursors.Default;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Width <= 6 || Height <= 6) return;
+
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            Rectangle rect = new(0, 0, Width - 1, Height - 1);
+            Color fill = Enabled ? RipPalette.SurfaceElevated : RipPalette.SurfaceBar;
+            Color border = (Focused && Enabled) ? RipPalette.VinylRed : RipPalette.BorderHairline;
+
+            using (GraphicsPath path = RipDraw.RoundedRect(rect, 5))
+            using (SolidBrush bg = new(fill))
+            using (Pen pen = new(border, (Focused && Enabled) ? 1.4f : 1f))
+            {
+                g.FillPath(bg, path);
+                g.DrawPath(pen, path);
+            }
+
+            if (SelectedIndex >= 0)
+            {
+                Rectangle textRect = new(10, 0, Math.Max(10, Width - 32), Height);
+                RipDraw.Text(g, Text, Font, textRect,
+                    Enabled ? RipPalette.TextPrimary : RipPalette.TextMuted,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            }
+
+            using Pen arrowPen = new(Enabled ? RipPalette.TextSecondary : RipPalette.TextMuted, 1.75f)
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round
+            };
+            int ax = Width - 17;
+            int ay = Height / 2 - 2;
+            g.DrawLine(arrowPen, ax, ay, ax + 4, ay + 4);
+            g.DrawLine(arrowPen, ax + 4, ay + 4, ax + 8, ay);
+        }
+
+        protected override void OnDrawItem(DrawItemEventArgs e)
+        {
+            if (e.Index < 0) return;
+
+            bool selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+            using (SolidBrush bg = new(selected ? RipPalette.VinylRedTint : RipPalette.SurfaceBar))
+                e.Graphics.FillRectangle(bg, e.Bounds);
+
+            if (selected)
+            {
+                using SolidBrush accent = new(RipPalette.VinylRedBright);
+                e.Graphics.FillRectangle(accent, e.Bounds.X, e.Bounds.Y + 3, 2, Math.Max(4, e.Bounds.Height - 6));
+            }
+
+            string text = Items[e.Index]?.ToString() ?? string.Empty;
+            Rectangle textRect = new(e.Bounds.X + 10, e.Bounds.Y, Math.Max(10, e.Bounds.Width - 16), e.Bounds.Height);
+            RipDraw.Text(e.Graphics, text, Font, textRect,
+                selected ? Color.White : RipPalette.TextPrimary,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+    }
+
+    [DefaultEvent("CheckedChanged")]
+    public class RipToggle : Control
+    {
+        public event EventHandler? CheckedChanged;
+
+        private bool _checked;
+        [Category("Appearance Ripify"), DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+        public bool Checked
+        {
+            get => _checked;
+            set
+            {
+                if (_checked == value) return;
+                _checked = value;
+                CheckedChanged?.Invoke(this, EventArgs.Empty);
+                Invalidate();
+            }
+        }
+
+        private bool _isHovered;
+
+        public RipToggle()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                     ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.SupportsTransparentBackColor, true);
+            SetStyle(ControlStyles.Selectable, false);
+            BackColor = Color.Transparent;
+            Size = new Size(42, 22);
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _isHovered = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _isHovered = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnClick(EventArgs e) { if (Enabled) Checked = !Checked; base.OnClick(e); }
+        protected override void OnEnabledChanged(EventArgs e) { Cursor = Enabled ? Cursors.Hand : Cursors.Default; Invalidate(); base.OnEnabledChanged(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Width <= 8 || Height <= 8) return;
+
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            Rectangle rect = new(0, 0, Width - 1, Height - 1);
+            int radius = Height / 2;
+            Color trackFill = !Enabled
+                ? RipPalette.SurfaceBar
+                : (_checked ? (_isHovered ? RipPalette.VinylRedBright : RipPalette.VinylRed) : (_isHovered ? RipPalette.SurfaceHover : RipPalette.SurfaceElevated));
+            Color border = _checked && Enabled ? RipPalette.VinylRedBright : RipPalette.BorderHairline;
+
+            using (GraphicsPath path = RipDraw.RoundedRect(rect, radius))
+            using (SolidBrush bg = new(trackFill))
+            using (Pen pen = new(border, 1f))
+            {
+                g.FillPath(bg, path);
+                g.DrawPath(pen, path);
+            }
+
+            int pad = 3;
+            int knob = Math.Max(6, Height - pad * 2);
+            int kx = _checked ? (Width - knob - pad) : pad;
+            using SolidBrush kb = new(Enabled ? Color.White : RipPalette.TextMuted);
+            g.FillEllipse(kb, kx, pad, knob, knob);
+        }
+    }
+
+    public class RipWaveformControl : Control
+    {
+        public event EventHandler<double>? SeekRequested;
+        public event EventHandler? TrimRangeChanged;
+
+        private float[] _peaks = Array.Empty<float>();
+        private double _durationSeconds;
+        private double _positionSeconds;
+        private double _trimStartSeconds;
+        private double _trimEndSeconds;
+
+        private enum DragMode { None, Seek, TrimStart, TrimEnd }
+        private DragMode _dragMode = DragMode.None;
+        private bool _hoverStart;
+        private bool _hoverEnd;
+
+        private const int PadX = 12;
+        private const int FooterH = 22;
+
+        [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public double DurationSeconds
+        {
+            get => _durationSeconds;
+            set
+            {
+                _durationSeconds = Math.Max(0, value);
+                _positionSeconds = Math.Clamp(_positionSeconds, 0, _durationSeconds);
+                _trimStartSeconds = 0;
+                _trimEndSeconds = _durationSeconds;
+                Invalidate();
+            }
+        }
+
+        [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public double PositionSeconds
+        {
+            get => _positionSeconds;
+            set
+            {
+                double clamped = _durationSeconds > 0 ? Math.Clamp(value, 0, _durationSeconds) : 0;
+                if (Math.Abs(_positionSeconds - clamped) < 0.01) return;
+                _positionSeconds = clamped;
+                Invalidate();
+            }
+        }
+
+        [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public double TrimStartSeconds
+        {
+            get => _trimStartSeconds;
+            set
+            {
+                double maxStart = Math.Max(0, _trimEndSeconds - 0.5);
+                double clamped = Math.Clamp(value, 0, maxStart);
+                if (Math.Abs(_trimStartSeconds - clamped) < 0.01) return;
+                _trimStartSeconds = clamped;
+                Invalidate();
+            }
+        }
+
+        [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public double TrimEndSeconds
+        {
+            get => _trimEndSeconds;
+            set
+            {
+                double minEnd = Math.Min(_durationSeconds, _trimStartSeconds + 0.5);
+                double clamped = Math.Clamp(value, minEnd, _durationSeconds);
+                if (Math.Abs(_trimEndSeconds - clamped) < 0.01) return;
+                _trimEndSeconds = clamped;
+                Invalidate();
+            }
+        }
+
+        public bool HasActiveTrim =>
+            _durationSeconds > 0.5 && (_trimStartSeconds > 0.05 || _trimEndSeconds < _durationSeconds - 0.05);
+
+        public RipWaveformControl()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                     ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer, true);
+            SetStyle(ControlStyles.Selectable, false);
+            BackColor = RipPalette.BgVinyl;
+            Size = new Size(786, 114);
+        }
+
+        public void SetWaveform(float[]? peaks, double durationSeconds)
+        {
+            _peaks = peaks ?? Array.Empty<float>();
+            _durationSeconds = Math.Max(0, durationSeconds);
+            _positionSeconds = 0;
+            _trimStartSeconds = 0;
+            _trimEndSeconds = _durationSeconds;
+            Invalidate();
+            TrimRangeChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        public void ResetTrim()
+        {
+            _trimStartSeconds = 0;
+            _trimEndSeconds = _durationSeconds;
+            Invalidate();
+            TrimRangeChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        public void Clear()
+        {
+            _peaks = Array.Empty<float>();
+            _durationSeconds = 0;
+            _positionSeconds = 0;
+            _trimStartSeconds = 0;
+            _trimEndSeconds = 0;
+            Invalidate();
+        }
+
+        private Rectangle GetWaveArea() =>
+            new(PadX, 8, Math.Max(10, Width - PadX * 2), Math.Max(16, Height - FooterH - 12));
+
+        private int TimeToX(double seconds, Rectangle waveRect)
+        {
+            if (_durationSeconds <= 0) return waveRect.Left;
+            double ratio = Math.Clamp(seconds / _durationSeconds, 0.0, 1.0);
+            return waveRect.Left + (int)Math.Round(ratio * waveRect.Width);
+        }
+
+        private double XToTime(int x, Rectangle waveRect)
+        {
+            if (_durationSeconds <= 0 || waveRect.Width <= 0) return 0;
+            double ratio = Math.Clamp((x - waveRect.Left) / (double)waveRect.Width, 0.0, 1.0);
+            return ratio * _durationSeconds;
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left || _durationSeconds <= 0) return;
+
+            Rectangle wave = GetWaveArea();
+            int startX = TimeToX(_trimStartSeconds, wave);
+            int endX = TimeToX(_trimEndSeconds, wave);
+
+            if (Math.Abs(e.X - startX) <= 8)
+                _dragMode = DragMode.TrimStart;
+            else if (Math.Abs(e.X - endX) <= 8)
+                _dragMode = DragMode.TrimEnd;
+            else if (wave.Contains(e.Location))
+            {
+                _dragMode = DragMode.Seek;
+                double t = XToTime(e.X, wave);
+                _positionSeconds = t;
+                Invalidate();
+                SeekRequested?.Invoke(this, t);
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (_durationSeconds <= 0)
+            {
+                Cursor = Cursors.Default;
+                return;
+            }
+
+            Rectangle wave = GetWaveArea();
+
+            if (_dragMode == DragMode.TrimStart)
+            {
+                double t = XToTime(e.X, wave);
+                _trimStartSeconds = Math.Clamp(t, 0, Math.Max(0, _trimEndSeconds - 0.5));
+                Invalidate();
+                TrimRangeChanged?.Invoke(this, EventArgs.Empty);
+                return;
+            }
+
+            if (_dragMode == DragMode.TrimEnd)
+            {
+                double t = XToTime(e.X, wave);
+                _trimEndSeconds = Math.Clamp(t, Math.Min(_durationSeconds, _trimStartSeconds + 0.5), _durationSeconds);
+                Invalidate();
+                TrimRangeChanged?.Invoke(this, EventArgs.Empty);
+                return;
+            }
+
+            if (_dragMode == DragMode.Seek)
+            {
+                double t = XToTime(e.X, wave);
+                _positionSeconds = t;
+                Invalidate();
+                SeekRequested?.Invoke(this, t);
+                return;
+            }
+
+            int startX = TimeToX(_trimStartSeconds, wave);
+            int endX = TimeToX(_trimEndSeconds, wave);
+            bool hs = Math.Abs(e.X - startX) <= 8 && e.Y <= wave.Bottom + 4;
+            bool he = !hs && Math.Abs(e.X - endX) <= 8 && e.Y <= wave.Bottom + 4;
+
+            if (hs != _hoverStart || he != _hoverEnd)
+            {
+                _hoverStart = hs;
+                _hoverEnd = he;
+                Invalidate();
+            }
+
+            Cursor = (hs || he) ? Cursors.SizeWE : (wave.Contains(e.Location) ? Cursors.Hand : Cursors.Default);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            _dragMode = DragMode.None;
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_dragMode == DragMode.None && (_hoverStart || _hoverEnd))
+            {
+                _hoverStart = false;
+                _hoverEnd = false;
+                Invalidate();
+            }
+        }
+
+        private static string FormatTime(double sec)
+        {
+            if (sec < 0) sec = 0;
+            TimeSpan ts = TimeSpan.FromSeconds(sec);
+            return ts.TotalHours >= 1
+                ? $"{(int)ts.TotalHours}:{ts.Minutes:00}:{ts.Seconds:00}"
+                : $"{ts.Minutes:00}:{ts.Seconds:00}.{ts.Milliseconds / 100}";
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Width <= 20 || Height <= 20) return;
+
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            g.Clear(RipPalette.BgVinyl);
+
+            Rectangle wave = GetWaveArea();
+
+            using (SolidBrush wbg = new(RipPalette.SurfaceRowAlt))
+                g.FillRectangle(wbg, wave);
+            using (Pen midPen = new(Color.FromArgb(30, 30, 38), 1f))
+                g.DrawLine(midPen, wave.Left, wave.Top + wave.Height / 2, wave.Right, wave.Top + wave.Height / 2);
+
+            if (_durationSeconds <= 0 || _peaks.Length == 0)
+            {
+                using Font emptyFont = new("Segoe UI", 8.75f, FontStyle.Regular);
+                RipDraw.Text(g, "Load an audio file (MP3, WAV, FLAC, M4A, OPUS) to inspect waveform, trim, tag, or apply FFmpeg FX",
+                    emptyFont, wave, RipPalette.TextMuted,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            }
+            else
+            {
+                int startX = TimeToX(_trimStartSeconds, wave);
+                int endX = TimeToX(_trimEndSeconds, wave);
+                int playX = TimeToX(_positionSeconds, wave);
+
+                if (endX > startX)
+                {
+                    using SolidBrush band = new(Color.FromArgb(34, RipPalette.VinylRed));
+                    g.FillRectangle(band, startX, wave.Top, endX - startX, wave.Height);
+                }
+
+                int midY = wave.Top + wave.Height / 2;
+                int maxHalfH = Math.Max(4, wave.Height / 2 - 4);
+                int barStep = 3;
+                int barCount = Math.Max(1, wave.Width / barStep);
+
+                using SolidBrush activePlayed = new(RipPalette.VinylRedBright);
+                using SolidBrush activeUnplayed = new(Color.FromArgb(165, RipPalette.VinylRed));
+                using SolidBrush dimmedBrush = new(Color.FromArgb(52, 52, 64));
+
+                for (int i = 0; i < barCount; i++)
+                {
+                    int x = wave.Left + i * barStep;
+                    int peakIdx = Math.Clamp((int)((i / (double)barCount) * _peaks.Length), 0, _peaks.Length - 1);
+                    float amp = Math.Clamp(_peaks[peakIdx], 0.03f, 1.0f);
+                    int halfH = Math.Max(2, (int)Math.Round(amp * maxHalfH));
+
+                    bool insideTrim = x >= startX && x <= endX;
+                    SolidBrush b = !insideTrim ? dimmedBrush : (x <= playX ? activePlayed : activeUnplayed);
+                    g.FillRectangle(b, x, midY - halfH, 2, halfH * 2);
+                }
+
+                using (SolidBrush shade = new(Color.FromArgb(130, 8, 8, 10)))
+                {
+                    if (startX > wave.Left)
+                        g.FillRectangle(shade, wave.Left, wave.Top, startX - wave.Left, wave.Height);
+                    if (endX < wave.Right)
+                        g.FillRectangle(shade, endX, wave.Top, wave.Right - endX, wave.Height);
+                }
+
+                DrawTrimHandle(g, startX, wave, isStart: true, highlight: _hoverStart || _dragMode == DragMode.TrimStart);
+                DrawTrimHandle(g, endX, wave, isStart: false, highlight: _hoverEnd || _dragMode == DragMode.TrimEnd);
+
+                using (Pen playPen = new(Color.White, 1.5f))
+                    g.DrawLine(playPen, playX, wave.Top, playX, wave.Bottom);
+
+                using Font tf = new("Consolas", 8f, FontStyle.Bold);
+                int fy = wave.Bottom + 4;
+                int fh = FooterH - 4;
+                RipDraw.Text(g, $"IN  {FormatTime(_trimStartSeconds)}", tf,
+                    new Rectangle(wave.Left, fy, 130, fh), RipPalette.TextSecondary,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+
+                string midLabel = $"{FormatTime(_positionSeconds)} / {FormatTime(_durationSeconds)}   (KEEP: {FormatTime(_trimEndSeconds - _trimStartSeconds)})";
+                RipDraw.Text(g, midLabel, tf,
+                    new Rectangle(wave.Left + 130, fy, Math.Max(40, wave.Width - 260), fh), RipPalette.TextPrimary,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+
+                RipDraw.Text(g, $"OUT  {FormatTime(_trimEndSeconds)}", tf,
+                    new Rectangle(wave.Right - 130, fy, 130, fh), RipPalette.TextSecondary,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+            }
+
+            using Pen borderPen = new(RipPalette.BorderHairline, 1f);
+            g.DrawRectangle(borderPen, wave.X, wave.Y, wave.Width - 1, wave.Height - 1);
+            g.DrawLine(borderPen, 0, Height - 1, Width, Height - 1);
+        }
+
+        private static void DrawTrimHandle(Graphics g, int x, Rectangle wave, bool isStart, bool highlight)
+        {
+            Color col = highlight ? Color.White : RipPalette.VinylRedBright;
+            using Pen linePen = new(col, highlight ? 2f : 1.5f);
+            g.DrawLine(linePen, x, wave.Top, x, wave.Bottom);
+
+            Point[] tab = isStart
+                ? new[] { new Point(x, wave.Top), new Point(x + 8, wave.Top), new Point(x, wave.Top + 8) }
+                : new[] { new Point(x, wave.Top), new Point(x - 8, wave.Top), new Point(x, wave.Top + 8) };
+            using SolidBrush b = new(col);
+            g.FillPolygon(b, tab);
+        }
+    }
+
+    [DefaultEvent("ValueChanged")]
+    public class RipSlider : Control
+    {
+        public event EventHandler? ValueChanged;
+
+        private int _minimum;
+        [Category("Data Ripify"), DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+        public int Minimum
+        {
+            get => _minimum;
+            set
+            {
+                _minimum = value;
+                if (_maximum < _minimum) _maximum = _minimum + 1;
+                if (_value < _minimum) Value = _minimum;
+                Invalidate();
+            }
+        }
+
+        private int _maximum = 100;
+        [Category("Data Ripify"), DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+        public int Maximum
+        {
+            get => _maximum;
+            set
+            {
+                _maximum = Math.Max(_minimum + 1, value);
+                if (_value > _maximum) Value = _maximum;
+                Invalidate();
+            }
+        }
+
+        private int _value = 85;
+        [Category("Data Ripify"), DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+        public int Value
+        {
+            get => _value;
+            set
+            {
+                int clamped = Math.Clamp(value, _minimum, _maximum);
+                if (_value == clamped) return;
+                _value = clamped;
+                ValueChanged?.Invoke(this, EventArgs.Empty);
+                Invalidate();
+            }
+        }
+
+        private bool _dragging;
+        private bool _hovered;
+
+        public RipSlider()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                     ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.SupportsTransparentBackColor, true);
+            SetStyle(ControlStyles.Selectable, false);
+            BackColor = Color.Transparent;
+            Size = new Size(76, 22);
+            Cursor = Cursors.Hand;
+        }
+
+        private void UpdateFromX(int mouseX)
+        {
+            const int pad = 6;
+            int trackW = Math.Max(1, Width - pad * 2);
+            double ratio = Math.Clamp((mouseX - pad) / (double)trackW, 0.0, 1.0);
+            Value = _minimum + (int)Math.Round(ratio * (_maximum - _minimum));
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hovered = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hovered = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (Enabled && e.Button == MouseButtons.Left)
+            {
+                _dragging = true;
+                Capture = true;
+                UpdateFromX(e.X);
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (_dragging) UpdateFromX(e.X);
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (_dragging)
+            {
+                _dragging = false;
+                Capture = false;
+                Invalidate();
+            }
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (Enabled) Value += e.Delta > 0 ? 5 : -5;
+            base.OnMouseWheel(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Width <= 14 || Height <= 8) return;
+
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            const int pad = 6;
+            int trackH = 4;
+            int trackY = (Height - trackH) / 2;
+            int trackW = Math.Max(4, Width - pad * 2);
+            Rectangle trackRect = new(pad, trackY, trackW, trackH);
+
+            using (GraphicsPath tp = RipDraw.RoundedRect(trackRect, 2))
+            using (SolidBrush tb = new(RipPalette.SurfaceElevated))
+                g.FillPath(tb, tp);
+
+            double ratio = (_value - _minimum) / (double)Math.Max(1, _maximum - _minimum);
+            int fillW = (int)Math.Round(ratio * trackW);
+            if (fillW > 1)
+            {
+                Rectangle fillRect = new(pad, trackY, Math.Min(trackW, fillW), trackH);
+                using GraphicsPath fp = RipDraw.RoundedRect(fillRect, 2);
+                using SolidBrush fb = new(Enabled ? RipPalette.VinylRedBright : RipPalette.TextMuted);
+                g.FillPath(fb, fp);
+            }
+
+            int knobSz = (_dragging || _hovered) ? 11 : 9;
+            int kx = pad + fillW - knobSz / 2;
+            int ky = (Height - knobSz) / 2;
+            using SolidBrush kb = new(Enabled ? Color.White : RipPalette.TextMuted);
+            g.FillEllipse(kb, kx, ky, knobSz, knobSz);
+        }
+    }
+
+    [DefaultEvent("SeekRequested")]
+    public class RipMiniWaveform : Control
+    {
+        public event EventHandler<double>? SeekRequested;
+
+        private float[] _peaks = Array.Empty<float>();
+        private double _durationSeconds;
+        private double _positionSeconds;
+        private bool _isLoading;
+        private bool _dragging;
+
+        [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public double DurationSeconds => _durationSeconds;
+
+        [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public double PositionSeconds
+        {
+            get => _positionSeconds;
+            set
+            {
+                double clamped = _durationSeconds > 0 ? Math.Clamp(value, 0, _durationSeconds) : 0;
+                if (Math.Abs(_positionSeconds - clamped) < 0.02) return;
+                _positionSeconds = clamped;
+                Invalidate();
+            }
+        }
+
+        public RipMiniWaveform()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                     ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer, true);
+            SetStyle(ControlStyles.Selectable, false);
+            BackColor = RipPalette.SurfaceBar;
+            Size = new Size(340, 30);
+            Cursor = Cursors.Hand;
+        }
+
+        public void SetLoading(bool loading)
+        {
+            _isLoading = loading;
+            if (loading)
+            {
+                _peaks = Array.Empty<float>();
+                _durationSeconds = 0;
+                _positionSeconds = 0;
+            }
+            Invalidate();
+        }
+
+        public void SetWaveform(float[]? peaks, double durationSeconds)
+        {
+            _isLoading = false;
+            _peaks = peaks ?? Array.Empty<float>();
+            _durationSeconds = Math.Max(0, durationSeconds);
+            _positionSeconds = 0;
+            Invalidate();
+        }
+
+        public void Clear()
+        {
+            _isLoading = false;
+            _peaks = Array.Empty<float>();
+            _durationSeconds = 0;
+            _positionSeconds = 0;
+            Invalidate();
+        }
+
+        private double XToTime(int x)
+        {
+            if (_durationSeconds <= 0 || Width <= 8) return 0;
+            double ratio = Math.Clamp((x - 4) / (double)(Width - 8), 0.0, 1.0);
+            return ratio * _durationSeconds;
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (!Enabled || e.Button != MouseButtons.Left || _durationSeconds <= 0) return;
+
+            _dragging = true;
+            Capture = true;
+            double t = XToTime(e.X);
+            _positionSeconds = t;
+            Invalidate();
+            SeekRequested?.Invoke(this, t);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (_dragging && _durationSeconds > 0)
+            {
+                double t = XToTime(e.X);
+                _positionSeconds = t;
+                Invalidate();
+                SeekRequested?.Invoke(this, t);
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (_dragging)
+            {
+                _dragging = false;
+                Capture = false;
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Width <= 12 || Height <= 8) return;
+
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            Rectangle outer = new(0, 0, Width - 1, Height - 1);
+            using GraphicsPath path = RipDraw.RoundedRect(outer, 4);
+            using (SolidBrush bg = new(RipPalette.BgVinyl))
+                g.FillPath(bg, path);
+
+            Rectangle inner = new(4, 3, Math.Max(4, Width - 8), Math.Max(4, Height - 6));
+
+            if (_isLoading)
+            {
+                using Font f = new("Segoe UI", 7.75f, FontStyle.Bold);
+                RipDraw.Text(g, "Loading audio preview...", f, inner, RipPalette.TextSecondary,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
+            else if (_durationSeconds <= 0 || _peaks.Length == 0)
+            {
+                int midY = Height / 2;
+                using Pen idleLine = new(RipPalette.BorderHairline, 2f);
+                g.DrawLine(idleLine, inner.Left + 4, midY, inner.Right - 4, midY);
+            }
+            else
+            {
+                double playRatio = Math.Clamp(_positionSeconds / _durationSeconds, 0.0, 1.0);
+                int playX = inner.Left + (int)Math.Round(playRatio * inner.Width);
+                int midY = inner.Top + inner.Height / 2;
+                int maxHalfH = Math.Max(2, inner.Height / 2 - 1);
+
+                const int step = 3;
+                int bars = Math.Max(1, inner.Width / step);
+
+                using SolidBrush played = new(RipPalette.VinylRedBright);
+                using SolidBrush unplayed = new(Color.FromArgb(95, RipPalette.TextSecondary));
+
+                for (int i = 0; i < bars; i++)
+                {
+                    int x = inner.Left + i * step;
+                    int idx = Math.Clamp((int)((i / (double)bars) * _peaks.Length), 0, _peaks.Length - 1);
+                    float amp = Math.Clamp(_peaks[idx], 0.08f, 1.0f);
+                    int halfH = Math.Max(1, (int)Math.Round(amp * maxHalfH));
+                    g.FillRectangle(x <= playX ? played : unplayed, x, midY - halfH, 2, halfH * 2);
+                }
+
+                using Pen head = new(Color.White, 1.5f);
+                g.DrawLine(head, playX, inner.Top, playX, inner.Bottom);
+            }
+
+            using Pen border = new(RipPalette.BorderHairline, 1f);
+            g.DrawPath(border, path);
         }
     }
 }

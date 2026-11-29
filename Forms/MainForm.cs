@@ -1,10 +1,11 @@
-﻿using Ripify.GUI;
+﻿#nullable enable
+
+using Ripify.GUI;
 using Ripify.Helpers;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -12,10 +13,11 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using YoutubeExplode;
-using System.Threading.Channels;
+using YoutubeExplode.Search;
 
 namespace Ripify
 {
@@ -28,20 +30,33 @@ namespace Ripify
         private readonly List<TrackInfo> failedTrackQueries = new();
         private CancellationTokenSource? cts;
         private RecentFilesManager? recentLinkManager;
-
-        private string clientID = string.Empty;
-        private string clientSecret = string.Empty;
+        private AppSettings appSettings = new();
         public int concurrentDownloads = 1;
         public string downloadsPath = string.Empty;
         public string saveFolder = string.Empty;
-
+        private string _currentCollectionName = string.Empty;
+        private string _lastDownloadedFile = string.Empty;
         private string _taskCounterText = "0/0";
         private string _percentText = "0%";
+        private readonly StudioAudioPlayer _previewPlayer = new();
+        private CancellationTokenSource? _previewCts;
+        private TrackInfo? _previewLoadedTrack;
+        private bool _previewLoading;
+        private bool _syncingVolumes;
+        private readonly StudioAudioPlayer _studioPlayer = new();
+        private string _studioCurrentFile = string.Empty;
+        private byte[]? _studioCoverBytes;
+        private bool _studioCoverCleared;
+        private bool _studioBusy;
+        private bool _studioFxPreviewActive;
+        private double _studioOrigDuration;
+        private double _studioOrigTrimStart;
+        private double _studioOrigTrimEnd;
 
         private readonly string exeFfmpeg = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg.exe");
         private readonly string ffmpegFolder = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
         private readonly string exeFfprobe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffprobe.exe");
-        private readonly string cookiesPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cookies.txt");
+        private readonly string cookiesPath = CookieHelper.CookiesFilePath;
         private static readonly Regex YtDlpPercentRegex = new(@"\[download\]\s+(\d+(?:\.\d+)?)%", RegexOptions.Compiled);
 
         public MainForm()
@@ -62,38 +77,30 @@ namespace Ripify
         private void MainForm_Load(object? sender, EventArgs e)
         {
             Version? currentVersion = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            string versionString = currentVersion != null ? $"{currentVersion.Major}.{currentVersion.Minor}" : "1.0";
+            string versionString = currentVersion != null ? $"{currentVersion.Major}.{currentVersion.Minor}" : "2.0";
 
             Text = $"Ripify v{versionString}";
-            ripWindow.Text = "RIPIFY";
-            ripWindow.VersionText = $"v{versionString}";
-            lblAboutTagline.Text = $"v{versionString}  •  Spotify & YouTube 320k Audio Studio";
+            tabQueue.Selected = true;
 
             string ytdlpExePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "yt-dlp.exe");
             string qjscExePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "qjs.exe");
 
             YtDlpUpdater.CleanupOldBinaries(AppDomain.CurrentDomain.BaseDirectory);
-            if (!File.Exists(ytdlpExePath))
-            {
-                SaveFiles.SaveToDisk("Ripify.Executables.yt-dlp.exe", ytdlpExePath);
-            }
-            if (!File.Exists(qjscExePath))
-            {
-                SaveFiles.SaveToDisk("Ripify.Executables.qjs.exe", qjscExePath);
-            }
-            if (!File.Exists(exeFfmpeg))
-            {
-                SaveFiles.SaveToDisk("Ripify.Executables.ffmpeg.exe", exeFfmpeg);
-            }
-            if (!File.Exists(exeFfprobe))
-            {
-                SaveFiles.SaveToDisk("Ripify.Executables.ffprobe.exe", exeFfprobe);
-            }
+            AudioStudioEngine.CleanupTempPreviews();
 
-            string userconfigs = Path.Combine(Application.StartupPath, "UserCFG.ini");
+            if (!File.Exists(ytdlpExePath))
+                SaveFiles.SaveToDisk("Ripify.Executables.yt-dlp.exe", ytdlpExePath);
+            if (!File.Exists(qjscExePath))
+                SaveFiles.SaveToDisk("Ripify.Executables.qjs.exe", qjscExePath);
+            if (!File.Exists(exeFfmpeg))
+                SaveFiles.SaveToDisk("Ripify.Executables.ffmpeg.exe", exeFfmpeg);
+            if (!File.Exists(exeFfprobe))
+                SaveFiles.SaveToDisk("Ripify.Executables.ffprobe.exe", exeFfprobe);
+
+            string userconfigs = AppSettings.GetConfigPath();
             if (!File.Exists(userconfigs))
             {
-                MessageBox.Show("UserCFG.ini not found in Application Directory, creating default config...", "Ripify", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("UserCFG.ini not found in App Directory, creating default config...", "Ripify", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 SaveFiles.SaveToDisk("UserCFG.ini", userconfigs);
             }
 
@@ -105,15 +112,86 @@ namespace Ripify
             }, ini);
 
             ReloadUserConfigAndStatus();
+            InitializeStudioTab();
+            InitializeMiniPlayer();
             UpdateQueueUi();
 
             tabQueue.Selected = true;
-            LogActivity($"Ripify v{versionString} ready.", RipPalette.TextPrimary);
+            LogActivity($"Ripify v{versionString} ready ({appSettings.FormatSummary}, cookies: {CookieHelper.GetDisplayLabel(appSettings.CookieSource)}).", RipPalette.TextPrimary);
+
+            if (appSettings.CheckUpdatesOnStart)
+            {
+                _ = Updates.CheckForUpdates();
+            }
         }
 
         private void MainForm_FormClosing(object? sender, FormClosingEventArgs e)
         {
             try { cts?.Cancel(); } catch { }
+            DisposePreviewResources();
+            DisposeStudioResources();
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (tabStudio.Selected && !_studioBusy && _studioPlayer.IsLoaded && !IsTextInputFocused())
+            {
+                Keys key = keyData & Keys.KeyCode;
+                bool shift = (keyData & Keys.Shift) == Keys.Shift;
+
+                if (key == Keys.Space)
+                {
+                    btnStudioPlay_Click(btnStudioPlay, EventArgs.Empty);
+                    return true;
+                }
+
+                if (key == Keys.I && keyData == Keys.I)
+                {
+                    double pos = _studioPlayer.IsPlaying ? _studioPlayer.GetPositionSeconds() : studioWaveform.PositionSeconds;
+                    studioWaveform.TrimStartSeconds = pos;
+                    double kept = Math.Max(0, studioWaveform.TrimEndSeconds - studioWaveform.TrimStartSeconds);
+                    lblStudioStatus.Text = $"IN marker set to {FormatShortTime(studioWaveform.TrimStartSeconds)} | keeping {FormatShortTime(kept)}";
+                    return true;
+                }
+
+                if (key == Keys.O && keyData == Keys.O)
+                {
+                    double pos = _studioPlayer.IsPlaying ? _studioPlayer.GetPositionSeconds() : studioWaveform.PositionSeconds;
+                    studioWaveform.TrimEndSeconds = pos;
+                    double kept = Math.Max(0, studioWaveform.TrimEndSeconds - studioWaveform.TrimStartSeconds);
+                    lblStudioStatus.Text = $"OUT marker set to {FormatShortTime(studioWaveform.TrimEndSeconds)} | keeping {FormatShortTime(kept)}";
+                    return true;
+                }
+
+                if (key == Keys.Left || key == Keys.Right)
+                {
+                    double step = shift ? 5.0 : 1.0;
+                    double cur = _studioPlayer.IsPlaying ? _studioPlayer.GetPositionSeconds() : studioWaveform.PositionSeconds;
+                    double target = Math.Clamp(cur + (key == Keys.Right ? step : -step), 0, studioWaveform.DurationSeconds);
+                    studioWaveform.PositionSeconds = target;
+                    _studioPlayer.Seek(target);
+                    return true;
+                }
+            }
+
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private bool IsTextInputFocused()
+        {
+            Control? active = ActiveControl;
+            while (active is ContainerControl cc && cc.ActiveControl != null)
+                active = cc.ActiveControl;
+            return active is TextBoxBase;
+        }
+
+        private static string FormatShortTime(double sec)
+        {
+            if (sec < 0) sec = 0;
+            TimeSpan ts = TimeSpan.FromSeconds(sec);
+            return ts.TotalHours >= 1
+                ? $"{(int)ts.TotalHours}:{ts.Minutes:00}:{ts.Seconds:00}"
+                : $"{ts.Minutes:00}:{ts.Seconds:00}";
         }
 
         private void SafeUi(Action action)
@@ -125,37 +203,54 @@ namespace Ripify
 
         private void LogActivity(string message, Color? color = null)
         {
+            ExceptionHandler.LogMessage(message);
             SafeUi(() => consoleLog.AppendLog(message, color ?? RipPalette.TextPrimary));
         }
 
         private void ReloadUserConfigAndStatus()
         {
-            string cfgPath = Path.Combine(Application.StartupPath, "UserCFG.ini");
+            appSettings = AppSettings.Load();
+            downloadsPath = appSettings.DownloadPath;
+            concurrentDownloads = appSettings.MaxDownloads;
 
-            string rawClientId = IniHandler.UserSettings(cfgPath, "ClientID");
-            clientID = string.IsNullOrEmpty(rawClientId) ? "Input Spotify Client ID..." : rawClientId;
+            bool hasFile = File.Exists(cookiesPath);
+            string src = (appSettings.CookieSource ?? "file").ToLowerInvariant();
 
-            string rawClientSecret = IniHandler.UserSettings(cfgPath, "ClientSecret");
-            clientSecret = string.IsNullOrEmpty(rawClientSecret) ? "Input Spotify Client Secret..." : rawClientSecret;
-
-            string rawDownloadPath = IniHandler.UserSettings(cfgPath, "DownloadPath");
-            downloadsPath = string.IsNullOrEmpty(rawDownloadPath) ? string.Empty : rawDownloadPath;
-
-            string maxDownloads = IniHandler.UserSettings(cfgPath, "MaxDownloads");
-            if (!int.TryParse(maxDownloads, out concurrentDownloads) || concurrentDownloads <= 0)
-                concurrentDownloads = 1;
-
-            bool hasCookies = File.Exists(cookiesPath);
-            statusCookies.Text = hasCookies ? "Cookies OK" : "No Cookies";
-            statusCookies.DotColor = hasCookies ? RipPalette.StatusOk : RipPalette.VinylRedBright;
-
-            rowCookiesHelper.Subtitle = hasCookies
-                ? "cookies.txt detected in app folder"
-                : "Missing cookies.txt — click for setup";
+            if (CookieHelper.IsBrowserSource(src))
+            {
+                string label = CookieHelper.GetDisplayLabel(src);
+                statusCookies.Text = label;
+                statusCookies.DotColor = RipPalette.StatusOk;
+                rowCookiesHelper.Subtitle = hasFile
+                    ? $"Browser: {label} (with cookies.txt fallback)"
+                    : $"Browser: {label} (click to sign in for backup)";
+            }
+            else if (src == "none")
+            {
+                statusCookies.Text = "No Cookies";
+                statusCookies.DotColor = RipPalette.StatusWarn;
+                rowCookiesHelper.Subtitle = "Cookies disabled in Settings";
+            }
+            else
+            {
+                statusCookies.Text = hasFile ? "Cookies OK" : "No Cookies";
+                statusCookies.DotColor = hasFile ? RipPalette.StatusOk : RipPalette.VinylRedBright;
+                rowCookiesHelper.Subtitle = hasFile
+                    ? "cookies.txt detected in app folder"
+                    : "Missing cookies.txt, click to sign in to YouTube";
+            }
 
             rowOpenDownloads.Subtitle = !string.IsNullOrWhiteSpace(downloadsPath) && Directory.Exists(downloadsPath)
                 ? downloadsPath
                 : "Not set in Settings yet (prompts on download)";
+
+            _syncingVolumes = true;
+            sldStudioVolume.Value = Math.Clamp(appSettings.StudioVolume, 0, 100);
+            sldPreviewVolume.Value = Math.Clamp(appSettings.PreviewVolume, 0, 100);
+            _syncingVolumes = false;
+
+            _studioPlayer.SetVolume(appSettings.StudioVolume);
+            _previewPlayer.SetVolume(appSettings.PreviewVolume);
 
             UpdateTransportMeta();
         }
@@ -164,11 +259,23 @@ namespace Ripify
         {
             SafeUi(() =>
             {
-                int total = trackList.Items.Count;
-                lblEmptyQueue.Visible = total == 0;
-                lblColTrack.Text = total == 0
-                    ? "TRACK"
-                    : (total == 1 ? "TRACK  •  1 LOADED" : $"TRACK  •  {total} LOADED");
+                int totalLoaded = trackQueries.Count;
+                int visible = trackList.Items.Count;
+
+                lblEmptyQueue.Visible = totalLoaded == 0;
+                if (totalLoaded == 0)
+                {
+                    lblColTrack.Text = "TRACK";
+                }
+                else if (visible != totalLoaded)
+                {
+                    lblColTrack.Text = $"TRACK  •  {visible} OF {totalLoaded}";
+                }
+                else
+                {
+                    lblColTrack.Text = totalLoaded == 1 ? "TRACK  •  1 LOADED" : $"TRACK  •  {totalLoaded} LOADED";
+                }
+
                 UpdateTransportMeta();
             });
         }
@@ -179,8 +286,38 @@ namespace Ripify
             {
                 int selected = trackList.SelectedItems.Count;
                 string threadLabel = concurrentDownloads == 1 ? "1 thread" : $"{concurrentDownloads} threads";
-                lblTransportMeta.Text = $"{selected} selected  •  {_taskCounterText}  •  {_percentText}  •  {threadLabel}";
+                lblTransportMeta.Text = $"{selected} selected  •  {_taskCounterText}  •  {_percentText}  •  {appSettings.FormatSummary}  •  {threadLabel}";
             });
+        }
+
+        private void RefreshFilteredTrackList()
+        {
+            string filter = txtQueueFilter.Text.Trim();
+            var previouslySelected = new HashSet<TrackInfo>(trackList.SelectedItems.OfType<TrackInfo>());
+
+            trackList.BeginUpdate();
+            try
+            {
+                trackList.Items.Clear();
+                foreach (TrackInfo track in trackQueries)
+                {
+                    if (string.IsNullOrEmpty(filter) ||
+                        track.Title.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                        track.Artist.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                        track.Album.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                    {
+                        int idx = trackList.Items.Add(track);
+                        if (previouslySelected.Contains(track))
+                            trackList.SetSelected(idx, true);
+                    }
+                }
+            }
+            finally
+            {
+                trackList.EndUpdate();
+            }
+
+            UpdateQueueUi();
         }
 
         private (string? Type, string? Id) ExtractPlaylistId(string url)
@@ -201,17 +338,28 @@ namespace Ripify
             return (null, null);
         }
 
-        private bool TrackAlreadyExists(string artist, string title, string outputFolder, string expectedMp3Path)
+        private static bool LooksLikeUrl(string input)
         {
-            if (File.Exists(expectedMp3Path))
+            if (string.IsNullOrWhiteSpace(input)) return false;
+            return input.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                   input.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                   input.Contains("spotify.com/", StringComparison.OrdinalIgnoreCase) ||
+                   input.Contains("youtube.com/", StringComparison.OrdinalIgnoreCase) ||
+                   input.Contains("youtu.be/", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private bool TrackAlreadyExists(string artist, string title, string outputFolder, string expectedOutPath)
+        {
+            if (File.Exists(expectedOutPath))
                 return true;
 
             string normArtist = Normalize(artist);
             string normTitle = Normalize(title);
-            if (string.IsNullOrWhiteSpace(normTitle))
+            if (string.IsNullOrWhiteSpace(normTitle) || !Directory.Exists(outputFolder))
                 return false;
 
-            foreach (var file in Directory.GetFiles(outputFolder, "*.mp3"))
+            string pattern = $"*.{appSettings.FileExtension}";
+            foreach (var file in Directory.GetFiles(outputFolder, pattern))
             {
                 string normFile = Normalize(Path.GetFileNameWithoutExtension(file));
                 if (normFile.Contains(normTitle) &&
@@ -248,13 +396,24 @@ namespace Ripify
              TrackInfo track,
              CancellationToken token,
              Action<double>? onTrackPercent = null,
-             bool allowAutoUpdateRetry = true)
+             bool allowAutoUpdateRetry = true,
+             bool forceCookieFileFallback = false,
+             bool bypassCookies = false,
+             string? customBaseNameOverride = null)
         {
             string ytDlpPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "yt-dlp.exe");
-            string qjsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "qjs.exe");
 
-            string cleanBaseName = MetadataHelper.BuildSafeFileName(track.Artist, track.Title);
-            string expectedMp3Path = Path.Combine(outputFolder, $"{cleanBaseName}.mp3");
+            string ext = appSettings.FileExtension;
+            string qualityArg = appSettings.IsLossless ? "--audio-quality 0" : $"--audio-quality {appSettings.AudioBitrate}";
+            string cookieArgs = bypassCookies
+                ? string.Empty
+                : CookieHelper.BuildYtDlpCookieArgs(appSettings, forceCookieFileFallback);
+            string jsArgs = AudioStudioEngine.BuildJsRuntimeArgs();
+
+            string cleanBaseName = !string.IsNullOrWhiteSpace(customBaseNameOverride)
+                ? customBaseNameOverride
+                : MetadataHelper.BuildFileNameFromPattern(track, appSettings.FileNamePattern);
+            string expectedOutPath = Path.Combine(outputFolder, $"{cleanBaseName}.{ext}");
             string escapedTemplateBase = cleanBaseName.Replace("%", "%%");
             string outputTemplate = Path.Combine(outputFolder, $"{escapedTemplateBase}.%(ext)s");
 
@@ -263,15 +422,14 @@ namespace Ripify
             var psi = new ProcessStartInfo
             {
                 FileName = ytDlpPath,
-                Arguments = $"--extract-audio --audio-format mp3 --audio-quality 320k " +
-                    $"--js-runtimes \"quickjs:{qjsPath}\" " +
-                    $"--remote-components ejs:github " +
-                    $"--cookies \"{cookiesPath}\" " +
+                Arguments = $"--extract-audio --audio-format {ext} {qualityArg} " +
+                    $"{jsArgs}" +
+                    $"{cookieArgs}" +
                     $"--ffmpeg-location \"{ffmpegFolder}\" " +
-                    $"-f \"ba/b\" " +
+                    $"-f \"ba/bestaudio/b/best\" " +
                     $"--newline --progress " +
                     $"--min-sleep-interval 5 --max-sleep-interval 12 " +
-                    $"--no-check-certificate --no-warnings " +
+                    $"--no-check-certificate " +
                     $"-o \"{outputTemplate}\" \"{videoUrl}\"",
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -317,22 +475,54 @@ namespace Ripify
             }
             catch (OperationCanceledException)
             {
-                return (false, "Cancelled", expectedMp3Path);
+                return (false, "Cancelled", expectedOutPath);
             }
 
             if (process.ExitCode != 0)
             {
                 string errText = stderr.ToString().Trim();
-                string lastLine = errText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).LastOrDefault()
+                string[] errLines = errText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                string lastLine = errLines.LastOrDefault(l => l.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase))
+                                  ?? errLines.LastOrDefault()
                                   ?? $"Exit code {process.ExitCode}";
 
                 if (!token.IsCancellationRequested)
                 {
                     ExceptionHandler.LogDownload($"yt-dlp failed with exit code {process.ExitCode}: {errText} | Output: {stdout}");
 
+                    if (!bypassCookies && !forceCookieFileFallback &&
+                        CookieHelper.IsBrowserSource(appSettings.CookieSource) &&
+                        CookieHelper.IsBrowserCookieFailure(errText))
+                    {
+                        if (File.Exists(cookiesPath))
+                        {
+                            LogActivity($"Browser cookie read failed ({CookieHelper.GetDisplayLabel(appSettings.CookieSource)}), falling back to cookies.txt...", RipPalette.StatusWarn);
+                            onTrackPercent?.Invoke(0.0);
+                            return await DownloadAudioFromYoutube(
+                                videoUrl, outputFolder, track, token, onTrackPercent,
+                                allowAutoUpdateRetry: allowAutoUpdateRetry,
+                                forceCookieFileFallback: true,
+                                bypassCookies: false,
+                                customBaseNameOverride: customBaseNameOverride);
+                        }
+                    }
+
+                    if (!bypassCookies && !string.IsNullOrEmpty(cookieArgs) &&
+                        AudioStudioEngine.ShouldRetryWithoutCookies(errText))
+                    {
+                        LogActivity($"Cookies hit YouTube format/SABR block for '{track.Title}', retrying without cookies...", RipPalette.StatusWarn);
+                        onTrackPercent?.Invoke(0.0);
+                        return await DownloadAudioFromYoutube(
+                            videoUrl, outputFolder, track, token, onTrackPercent,
+                            allowAutoUpdateRetry: allowAutoUpdateRetry,
+                            forceCookieFileFallback: forceCookieFileFallback,
+                            bypassCookies: true,
+                            customBaseNameOverride: customBaseNameOverride);
+                    }
+
                     if (allowAutoUpdateRetry)
                     {
-                        var update = await YtDlpUpdater.CheckAndUpdateAsync(
+                        var update = await YtDlpUpdater.CheckAndUpdate(
                             ytDlpPath,
                             forceCheck: false,
                             attemptStartedUtc: attemptStartedUtc,
@@ -349,16 +539,21 @@ namespace Ripify
                         if (update.ShouldRetry)
                         {
                             onTrackPercent?.Invoke(0.0);
-                            return await DownloadAudioFromYoutube(videoUrl, outputFolder, track, token, onTrackPercent, allowAutoUpdateRetry: false);
+                            return await DownloadAudioFromYoutube(
+                                videoUrl, outputFolder, track, token, onTrackPercent,
+                                allowAutoUpdateRetry: false,
+                                forceCookieFileFallback: forceCookieFileFallback,
+                                bypassCookies: bypassCookies,
+                                customBaseNameOverride: customBaseNameOverride);
                         }
                     }
                 }
 
-                return (false, lastLine, expectedMp3Path);
+                return (false, lastLine, expectedOutPath);
             }
 
             onTrackPercent?.Invoke(100.0);
-            return (true, string.Empty, expectedMp3Path);
+            return (true, string.Empty, expectedOutPath);
         }
 
         private void UpdateFetchStatus(ProgressForm form, int current, int total, TimeSpan elapsed, double? fallbackRatio = null)
@@ -401,58 +596,184 @@ namespace Ripify
 
         private async void fetchBTN_Click(object? sender, EventArgs e)
         {
-            string inputUrl = playListURL.Text.Trim();
-            if (string.IsNullOrWhiteSpace(inputUrl))
+            string input = playListURL.Text.Trim();
+            if (string.IsNullOrWhiteSpace(input))
             {
-                MessageBox.Show("Paste a Spotify or YouTube URL first.", "Ripify", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("Paste a Spotify/YouTube URL or type a song/artist name to search.", "Ripify", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
+            StopPreviewPlayback(resetUi: true);
+
             fetchBTN.Enabled = false;
+            txtQueueFilter.Text = string.Empty;
             trackList.Items.Clear();
             trackQueries.Clear();
+            _currentCollectionName = string.Empty;
             _taskCounterText = "0/0";
             _percentText = "0%";
             progressBar1.Value = 0;
             progressLbl.Text = "Fetching metadata...";
             UpdateQueueUi();
 
-            LogActivity($"Fetching: {inputUrl}", RipPalette.TextPrimary);
-
             var youtube = new YoutubeClient();
             int currentCount = 0;
             var progressForm = new ProgressForm();
             progressForm.Show(this);
 
-            if (inputUrl.Contains("youtube.com", StringComparison.OrdinalIgnoreCase) ||
-                inputUrl.Contains("youtu.be", StringComparison.OrdinalIgnoreCase))
+            if (!LooksLikeUrl(input))
             {
-                Stopwatch swYT = Stopwatch.StartNew();
-                recentLinkManager?.AddLink(inputUrl);
+                Stopwatch swSearch = Stopwatch.StartNew();
+                LogActivity($"Searching YouTube: {input}", RipPalette.TextPrimary);
 
                 try
                 {
-                    if (inputUrl.Contains("watch?v=", StringComparison.OrdinalIgnoreCase) ||
-                        inputUrl.Contains("youtu.be/", StringComparison.OrdinalIgnoreCase))
+                    const int maxResults = 15;
+                    SafeUi(() => progressLbl.Text = $"Searching YouTube for \"{input}\"...");
+                    progressForm.UpdateStatusText($"Searching YouTube for \"{input}\"...");
+
+                    await foreach (var video in youtube.Search.GetVideosAsync(input).Take(maxResults))
                     {
-                        progressForm.UpdateStatusText("Loading YouTube video metadata...");
-                        var videoInfo = await youtube.Videos.GetAsync(inputUrl);
-                        string? thumb = videoInfo.Thumbnails.OrderByDescending(t => t.Resolution.Area).FirstOrDefault()?.Url;
-                        var track = MetadataHelper.FromYouTubeVideo(videoInfo.Title, videoInfo.Author.ChannelTitle, videoInfo.Url, thumb, 1);
+                        if (string.IsNullOrEmpty(video?.Url)) continue;
+                        currentCount++;
+                        string? thumb = video.Thumbnails.OrderByDescending(t => t.Resolution.Area).FirstOrDefault()?.Url;
+                        var track = MetadataHelper.FromYouTubeVideo(video.Title, video.Author.ChannelTitle, video.Url, thumb, currentCount);
 
                         trackQueries.Add(track);
                         trackList.Items.Add(track);
-                        currentCount++;
 
-                        UpdateFetchStatus(progressForm, currentCount, 1, swYT.Elapsed);
-                        LogActivity($"Loaded YouTube track: {track}", RipPalette.StatusOk);
+                        progressForm.UpdateStatusText($"Found {currentCount} match(es)...");
+                        UpdateFetchStatus(progressForm, currentCount, maxResults, swSearch.Elapsed);
                     }
-                    else if (inputUrl.Contains("list=", StringComparison.OrdinalIgnoreCase))
+
+                    UpdateFetchStatus(progressForm, currentCount, Math.Max(1, currentCount), swSearch.Elapsed);
+                    _taskCounterText = $"0/{currentCount}";
+                    SafeUi(() => progressLbl.Text = currentCount > 0
+                        ? $"Found {currentCount} YouTube result(s). Click any track to preview or rip."
+                        : $"No YouTube matches found for \"{input}\".");
+                    UpdateQueueUi();
+                    LogActivity($"YouTube search loaded {currentCount} result(s) for \"{input}\".", currentCount > 0 ? RipPalette.StatusOk : RipPalette.StatusWarn);
+
+                    if (trackList.Items.Count > 0)
+                        trackList.SetSelected(0, true);
+                }
+                catch (Exception ex)
+                {
+                    LogActivity($"YouTube search error: {ex.Message}", RipPalette.VinylRedBright);
+                    MessageBox.Show("Error searching YouTube: " + ex.Message, "Ripify", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+
+                await Task.Delay(350);
+                progressForm.Close();
+                progressForm.Dispose();
+                fetchBTN.Enabled = true;
+                return;
+            }
+
+            LogActivity($"Fetching: {input}", RipPalette.TextPrimary);
+
+            if (input.Contains("youtube.com", StringComparison.OrdinalIgnoreCase) ||
+                input.Contains("youtu.be", StringComparison.OrdinalIgnoreCase))
+            {
+                Stopwatch swYT = Stopwatch.StartNew();
+                recentLinkManager?.AddLink(input);
+
+                try
+                {
+                    if (input.Contains("watch?v=", StringComparison.OrdinalIgnoreCase) ||
+                        input.Contains("youtu.be/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        progressForm.UpdateStatusText("Loading YouTube video metadata...");
+                        var videoInfo = await youtube.Videos.GetAsync(input);
+                        string? thumb = videoInfo.Thumbnails.OrderByDescending(t => t.Resolution.Area).FirstOrDefault()?.Url;
+
+                        bool loadedChapters = false;
+                        if (appSettings.SplitYouTubeChapters)
+                        {
+                            progressForm.UpdateStatusText("Checking video for album chapters...");
+                            var chapterInfo = await AudioStudioEngine.FetchYouTubeChapters(videoInfo.Url, appSettings);
+
+                            if (chapterInfo != null && chapterInfo.Chapters.Count >= 2)
+                            {
+                                progressForm.Hide();
+                                var ask = MessageBox.Show(
+                                    $"Found {chapterInfo.Chapters.Count} chapters in \"{videoInfo.Title}\".\n\n" +
+                                    "Load each chapter as a separate numbered track so Ripify splits the album automatically?",
+                                    "YouTube Chapters Detected",
+                                    MessageBoxButtons.YesNo,
+                                    MessageBoxIcon.Question);
+                                progressForm.Show(this);
+
+                                if (ask == DialogResult.Yes)
+                                {
+                                    string cleanAlbum = MetadataHelper.CleanYouTubeTitle(videoInfo.Title);
+                                    string defaultArtist = (videoInfo.Author.ChannelTitle ?? string.Empty).Trim();
+                                    if (defaultArtist.EndsWith(" - Topic", StringComparison.OrdinalIgnoreCase))
+                                        defaultArtist = defaultArtist[..^8].Trim();
+
+                                    _currentCollectionName = cleanAlbum;
+
+                                    for (int c = 0; c < chapterInfo.Chapters.Count; c++)
+                                    {
+                                        var ch = chapterInfo.Chapters[c];
+                                        string chTitle = MetadataHelper.CleanYouTubeTitle(ch.Title);
+                                        string chArtist = defaultArtist;
+
+                                        int splitIdx = chTitle.IndexOf(" - ", StringComparison.Ordinal);
+                                        if (splitIdx > 0 && splitIdx < chTitle.Length - 3)
+                                        {
+                                            chArtist = chTitle[..splitIdx].Trim();
+                                            chTitle = chTitle[(splitIdx + 3)..].Trim();
+                                        }
+
+                                        currentCount++;
+                                        var chTrack = new TrackInfo
+                                        {
+                                            Title = chTitle,
+                                            Artist = chArtist,
+                                            Album = cleanAlbum,
+                                            CoverUrl = !string.IsNullOrWhiteSpace(chapterInfo.ThumbnailUrl) ? chapterInfo.ThumbnailUrl : (thumb ?? string.Empty),
+                                            SourceUrl = videoInfo.Url,
+                                            TrackNumber = currentCount,
+                                            ChapterStartSeconds = ch.StartSeconds,
+                                            ChapterEndSeconds = ch.EndSeconds
+                                        };
+
+                                        trackQueries.Add(chTrack);
+                                        trackList.Items.Add(chTrack);
+                                    }
+
+                                    loadedChapters = true;
+                                    UpdateFetchStatus(progressForm, currentCount, currentCount, swYT.Elapsed);
+                                    LogActivity($"Loaded {currentCount} chapters from YouTube video: {cleanAlbum}", RipPalette.StatusOk);
+                                }
+                            }
+                        }
+
+                        if (!loadedChapters)
+                        {
+                            var track = MetadataHelper.FromYouTubeVideo(videoInfo.Title, videoInfo.Author.ChannelTitle, videoInfo.Url, thumb, 1);
+                            trackQueries.Add(track);
+                            trackList.Items.Add(track);
+                            currentCount++;
+
+                            UpdateFetchStatus(progressForm, currentCount, 1, swYT.Elapsed);
+                            LogActivity($"Loaded YouTube track: {track}", RipPalette.StatusOk);
+                        }
+                    }
+                    else if (input.Contains("list=", StringComparison.OrdinalIgnoreCase))
                     {
                         SafeUi(() => progressLbl.Text = "Fetching YouTube playlist...");
                         progressForm.UpdateStatusText("Fetching YouTube playlist tracks...");
 
-                        await foreach (var video in youtube.Playlists.GetVideosAsync(inputUrl))
+                        try
+                        {
+                            var plInfo = await youtube.Playlists.GetAsync(input);
+                            _currentCollectionName = plInfo.Title ?? string.Empty;
+                        }
+                        catch { }
+
+                        await foreach (var video in youtube.Playlists.GetVideosAsync(input))
                         {
                             currentCount++;
                             string? thumb = video.Thumbnails.OrderByDescending(t => t.Resolution.Area).FirstOrDefault()?.Url;
@@ -477,8 +798,11 @@ namespace Ripify
                     }
 
                     _taskCounterText = $"0/{currentCount}";
-                    SafeUi(() => progressLbl.Text = $"Loaded {currentCount} track(s). Select tracks and click Rip Selected.");
+                    SafeUi(() => progressLbl.Text = $"Loaded {currentCount} track(s). Select tracks to preview or click Rip Selected.");
                     UpdateQueueUi();
+
+                    if (trackList.Items.Count > 0)
+                        trackList.SetSelected(0, true);
                 }
                 catch (Exception ex)
                 {
@@ -495,8 +819,8 @@ namespace Ripify
 
             try
             {
-                recentLinkManager?.AddLink(inputUrl);
-                var (type, id) = ExtractPlaylistId(inputUrl);
+                recentLinkManager?.AddLink(input);
+                var (type, id) = ExtractPlaylistId(input);
 
                 if (string.IsNullOrEmpty(type) || string.IsNullOrEmpty(id))
                 {
@@ -506,12 +830,15 @@ namespace Ripify
                 }
 
                 Stopwatch sw = Stopwatch.StartNew();
-                await ProcessSpotifyPlaylist(inputUrl, progressForm, sw);
+                await ProcessSpotifyPlaylist(input, progressForm, sw);
 
                 _taskCounterText = $"0/{trackQueries.Count}";
-                SafeUi(() => progressLbl.Text = $"Loaded {trackQueries.Count} track(s). Select tracks and click Rip Selected.");
+                SafeUi(() => progressLbl.Text = $"Loaded {trackQueries.Count} track(s). Select tracks to preview or click Rip Selected.");
                 UpdateQueueUi();
                 LogActivity($"Fetched {trackQueries.Count} Spotify track(s) in {sw.Elapsed.TotalSeconds:F1}s.", RipPalette.StatusOk);
+
+                if (trackList.Items.Count > 0)
+                    trackList.SetSelected(0, true);
 
                 var toast = new ToastForm($"Fetched {trackQueries.Count} tracks successfully.");
                 Rectangle wa = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
@@ -540,7 +867,7 @@ namespace Ripify
         {
             string ytDlpPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "yt-dlp.exe");
             if (!File.Exists(ytDlpPath))
-                throw new FileNotFoundException("yt-dlp.exe is missing from the application folder.");
+                throw new FileNotFoundException("yt-dlp.exe is missing from the app folder.");
 
             SafeUi(() => progressLbl.Text = "Fetching tracks...");
             form.UpdateStatusText("Fetching Spotify metadata...");
@@ -588,6 +915,13 @@ namespace Ripify
                             totalExpected = pcVal;
                         else if (root.TryGetProperty("n_entries", out var ne) && ne.ValueKind == JsonValueKind.Number && ne.TryGetInt32(out int neVal) && neVal > 0)
                             totalExpected = neVal;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(_currentCollectionName) &&
+                        root.TryGetProperty("playlist_title", out var pt) &&
+                        pt.ValueKind == JsonValueKind.String)
+                    {
+                        _currentCollectionName = pt.GetString() ?? string.Empty;
                     }
 
                     string title = root.TryGetProperty("title", out var tProp) ? tProp.GetString() ?? "" : "";
@@ -709,7 +1043,8 @@ namespace Ripify
                     banners.forEach(function(b) { b.remove(); });
 
                     var headerTitleEl = document.querySelector('[data-testid=""entityTitle""] h1, main h1, h1');
-                    var pageAlbum = (pageType === 'album' && headerTitleEl) ? headerTitleEl.textContent.trim() : '';
+                    var collectionTitle = headerTitleEl ? headerTitleEl.textContent.trim() : '';
+                    var pageAlbum = (pageType === 'album') ? collectionTitle : '';
 
                     var headerImg = document.querySelector('[data-testid=""cover-art""] img, [data-testid=""entity-image""] img, main img[src*=""i.scdn.co/image/""]');
                     var pageCover = headerImg ? headerImg.src : '';
@@ -833,6 +1168,7 @@ namespace Ripify
                     window.chrome.webview.postMessage(JSON.stringify({
                         type: 'done',
                         success: true,
+                        collectionName: (pageType === 'playlist' || pageType === 'album') ? collectionTitle : '',
                         data: Array.from(tracksMap.values())
                     }));
                 } catch (err) {
@@ -881,6 +1217,9 @@ namespace Ripify
                 using JsonDocument finalDoc = JsonDocument.Parse(finalResult!);
                 if (finalDoc.RootElement.GetProperty("success").GetBoolean())
                 {
+                    if (finalDoc.RootElement.TryGetProperty("collectionName", out var colProp) && colProp.ValueKind == JsonValueKind.String)
+                        _currentCollectionName = colProp.GetString() ?? string.Empty;
+
                     var tracksArray = finalDoc.RootElement.GetProperty("data");
                     Invoke(() => trackList.BeginUpdate());
 
@@ -899,7 +1238,7 @@ namespace Ripify
                             Title = tTitle.Trim(),
                             Artist = tArtist.Trim(),
                             Album = tAlbum.Trim(),
-                            CoverUrl = tCover,
+                            CoverUrl = MetadataHelper.UpgradeCoverArtUrl(tCover),
                             TrackNumber = count
                         };
 
@@ -936,7 +1275,8 @@ namespace Ripify
         {
             List<string> failedDownloads = new();
             failedTrackQueries.Clear();
-            string cfgPath = Path.Combine(Application.StartupPath, "UserCFG.ini");
+            ReloadUserConfigAndStatus();
+
             cts = new CancellationTokenSource();
             var token = cts.Token;
 
@@ -946,18 +1286,30 @@ namespace Ripify
                 return;
             }
 
-            if (!File.Exists(cookiesPath))
+            if (!CookieHelper.HasUsableCookieConfig(appSettings))
             {
                 PromptCookiesHelper();
-                return;
+                if (!CookieHelper.HasUsableCookieConfig(appSettings))
+                    return;
             }
 
-            saveFolder = IniHandler.UserSettings(cfgPath, "DownloadPath");
-            if (string.IsNullOrWhiteSpace(saveFolder) || !Directory.Exists(saveFolder))
+            string rootFolder = appSettings.DownloadPath;
+            if (string.IsNullOrWhiteSpace(rootFolder) || !Directory.Exists(rootFolder))
             {
                 if (folderBrowserDialog1.ShowDialog() != DialogResult.OK)
                     return;
-                saveFolder = folderBrowserDialog1.SelectedPath;
+                rootFolder = folderBrowserDialog1.SelectedPath;
+            }
+
+            if (appSettings.PlaylistSubfolder && !string.IsNullOrWhiteSpace(_currentCollectionName))
+            {
+                string subName = MetadataHelper.SanitizeName(_currentCollectionName, 80, "Playlist");
+                saveFolder = Path.Combine(rootFolder, subName);
+                Directory.CreateDirectory(saveFolder);
+            }
+            else
+            {
+                saveFolder = rootFolder;
             }
 
             downloadSelected.Enabled = false;
@@ -1002,17 +1354,140 @@ namespace Ripify
             _percentText = "0%";
             UpdateTransportMeta();
 
-            LogActivity($"Ripping {totalCount} track(s) -> {saveFolder} ({maxConcurrency} thread(s))", RipPalette.TextPrimary);
+            LogActivity($"Ripping {totalCount} track(s) [{appSettings.FormatSummary}] -> {saveFolder} ({maxConcurrency} thread(s))", RipPalette.TextPrimary);
 
             var downloadTasks = new List<Task>();
 
+            var chapterEntries = new List<(int Index, TrackInfo Track)>();
+            var normalEntries = new List<(int Index, TrackInfo Track)>();
+
+            for (int i = 0; i < totalCount; i++)
+            {
+                if (selectedItems[i].HasChapterRange && selectedItems[i].IsDirectYouTube)
+                    chapterEntries.Add((i, selectedItems[i]));
+                else
+                    normalEntries.Add((i, selectedItems[i]));
+            }
+
             try
             {
-                for (int i = 0; i < totalCount; i++)
+                foreach (var group in chapterEntries.GroupBy(x => x.Track.SourceUrl, StringComparer.OrdinalIgnoreCase))
                 {
                     if (token.IsCancellationRequested) break;
-                    int trackIdx = i;
-                    TrackInfo track = selectedItems[trackIdx];
+
+                    var itemsInGroup = group.ToList();
+                    string sourceUrl = group.Key;
+                    string tempDir = Path.Combine(Path.GetTempPath(), "RipifyStudio");
+                    Directory.CreateDirectory(tempDir);
+                    string tempBase = $"albumsrc_{Guid.NewGuid():N}";
+
+                    var groupTask = Task.Run(async () =>
+                    {
+                        string? downloadedSourcePath = null;
+                        try
+                        {
+                            SafeUi(() => progressLbl.Text = $"Downloading full YouTube album for {itemsInGroup.Count} chapter(s)...");
+                            LogActivity($"Downloading full source once for {itemsInGroup.Count} chapter(s)...", RipPalette.TextPrimary);
+
+                            var (dlOk, dlErr, srcPath) = await DownloadAudioFromYoutube(
+                                sourceUrl,
+                                tempDir,
+                                itemsInGroup[0].Track,
+                                token,
+                                pct =>
+                                {
+                                    foreach (var entry in itemsInGroup)
+                                        UpdateLiveProgress(entry.Index, pct * 0.5);
+                                },
+                                customBaseNameOverride: tempBase);
+
+                            downloadedSourcePath = srcPath;
+
+                            if (!dlOk || !File.Exists(srcPath))
+                            {
+                                foreach (var entry in itemsInGroup)
+                                {
+                                    lock (failedDownloads)
+                                    {
+                                        completedCount++;
+                                        failedDownloads.Add($"{entry.Track} ({dlErr})");
+                                    }
+                                    lock (failedTrackQueries) { failedTrackQueries.Add(entry.Track); }
+                                    UpdateLiveProgress(entry.Index, 100.0);
+                                }
+                                LogActivity($"Failed album download for chapters: {dlErr}", RipPalette.VinylRedBright);
+                                return;
+                            }
+
+                            double totalDuration = await AudioStudioEngine.ProbeDuration(srcPath, token);
+                            string ext = appSettings.FileExtension;
+
+                            foreach (var (trackIdx, track) in itemsInGroup)
+                            {
+                                token.ThrowIfCancellationRequested();
+
+                                string cleanBase = MetadataHelper.BuildFileNameFromPattern(track, appSettings.FileNamePattern);
+                                string outPath = Path.Combine(saveFolder, $"{cleanBase}.{ext}");
+
+                                _taskCounterText = $"{completedCount + 1}/{totalCount}";
+                                UpdateTransportMeta();
+                                SafeUi(() => progressLbl.Text = $"Splitting chapter: {track.Title}");
+
+                                var (splitOk, splitErr) = await AudioStudioEngine.SplitChapterAudio(
+                                    srcPath,
+                                    outPath,
+                                    track.ChapterStartSeconds!.Value,
+                                    track.ChapterEndSeconds!.Value,
+                                    totalDuration,
+                                    appSettings,
+                                    token);
+
+                                if (splitOk)
+                                {
+                                    await ApplyTrackMetadata(outPath, track, null, token);
+                                    _lastDownloadedFile = outPath;
+                                    LogActivity($"Split & tagged: {cleanBase}.{ext}", RipPalette.StatusOk);
+                                }
+                                else
+                                {
+                                    lock (failedDownloads) { failedDownloads.Add($"{track} ({splitErr})"); }
+                                    lock (failedTrackQueries) { failedTrackQueries.Add(track); }
+                                    LogActivity($"Chapter split failed ({track.Title}): {splitErr}", RipPalette.VinylRedBright);
+                                }
+
+                                lock (failedDownloads) { completedCount++; }
+                                UpdateLiveProgress(trackIdx, 100.0);
+                            }
+                        }
+                        catch (OperationCanceledException) { }
+                        catch (Exception ex)
+                        {
+                            foreach (var entry in itemsInGroup)
+                            {
+                                lock (failedDownloads)
+                                {
+                                    completedCount++;
+                                    failedDownloads.Add($"{entry.Track} (Error: {ex.Message})");
+                                }
+                                lock (failedTrackQueries) { failedTrackQueries.Add(entry.Track); }
+                            }
+                            LogActivity($"Chapter processing error: {ex.Message}", RipPalette.VinylRedBright);
+                        }
+                        finally
+                        {
+                            if (!string.IsNullOrEmpty(downloadedSourcePath))
+                            {
+                                try { if (File.Exists(downloadedSourcePath)) File.Delete(downloadedSourcePath); } catch { }
+                            }
+                        }
+                    }, token);
+
+                    downloadTasks.Add(groupTask);
+                }
+
+                foreach (var (trackIdx, track) in normalEntries)
+                {
+                    if (token.IsCancellationRequested) break;
 
                     await semaphore.WaitAsync(token);
 
@@ -1026,10 +1501,11 @@ namespace Ripify
                             _taskCounterText = $"{startedIndex}/{totalCount}";
                             UpdateTransportMeta();
 
-                            string cleanBaseName = MetadataHelper.BuildSafeFileName(track.Artist, track.Title);
-                            string expectedMp3Path = Path.Combine(saveFolder, $"{cleanBaseName}.mp3");
+                            string ext = appSettings.FileExtension;
+                            string cleanBaseName = MetadataHelper.BuildFileNameFromPattern(track, appSettings.FileNamePattern);
+                            string expectedOutPath = Path.Combine(saveFolder, $"{cleanBaseName}.{ext}");
 
-                            if (TrackAlreadyExists(track.Artist, track.Title, saveFolder, expectedMp3Path))
+                            if (TrackAlreadyExists(track.Artist, track.Title, saveFolder, expectedOutPath))
                             {
                                 SafeUi(() => progressLbl.Text = $"Skipping existing: {track.Title}");
                                 LogActivity($"Skipped existing: {track}", RipPalette.TextMuted);
@@ -1046,7 +1522,7 @@ namespace Ripify
                                     track.SourceUrl, saveFolder, track, token, pct => UpdateLiveProgress(trackIdx, pct));
 
                                 if (success)
-                                    await ApplyTrackMetadataAsync(outPath, track, null, token);
+                                    await FinalizeDownloadedTrack(outPath, track, null, token);
 
                                 lock (failedDownloads)
                                 {
@@ -1058,22 +1534,35 @@ namespace Ripify
                                     }
                                 }
 
-                                LogActivity(success ? $"Saved & tagged: {cleanBaseName}.mp3" : $"Failed ({track}): {err}",
+                                LogActivity(success ? $"Saved & tagged: {cleanBaseName}.{ext}" : $"Failed ({track}): {err}",
                                     success ? RipPalette.StatusOk : RipPalette.VinylRedBright);
 
                                 UpdateLiveProgress(trackIdx, 100.0);
                             }
                             else
                             {
-                                var searchResults = youtube.Search.GetVideosAsync(track.SearchQuery).Take(5);
+                                int fetchLimit = appSettings.SmartYouTubeMatch ? 8 : 5;
+                                var candidates = new List<VideoSearchResult>();
+
+                                await foreach (var v in youtube.Search.GetVideosAsync(track.SearchQuery).Take(fetchLimit).WithCancellation(token))
+                                {
+                                    if (!string.IsNullOrEmpty(v?.Url))
+                                        candidates.Add(v);
+                                }
+
+                                IEnumerable<VideoSearchResult> orderedCandidates = appSettings.SmartYouTubeMatch
+                                    ? candidates
+                                        .OrderByDescending(v => MetadataHelper.ScoreYouTubeCandidate(track, v.Title, v.Author.ChannelTitle, v.Duration))
+                                        .Take(5)
+                                    : candidates.Take(5);
+
                                 bool found = false;
                                 int tried = 0;
                                 string lastErr = "0 YouTube search results returned";
 
-                                await foreach (var video in searchResults)
+                                foreach (var video in orderedCandidates)
                                 {
                                     token.ThrowIfCancellationRequested();
-                                    if (string.IsNullOrEmpty(video?.Url)) continue;
 
                                     tried++;
                                     SafeUi(() => progressLbl.Text = $"Downloading: {track}");
@@ -1084,10 +1573,10 @@ namespace Ripify
                                     if (success)
                                     {
                                         string? ytThumb = video.Thumbnails.OrderByDescending(t => t.Resolution.Area).FirstOrDefault()?.Url;
-                                        await ApplyTrackMetadataAsync(outPath, track, ytThumb, token);
+                                        await FinalizeDownloadedTrack(outPath, track, ytThumb, token);
 
                                         found = true;
-                                        LogActivity($"Saved & tagged: {cleanBaseName}.mp3", RipPalette.StatusOk);
+                                        LogActivity($"Saved & tagged: {cleanBaseName}.{ext}", RipPalette.StatusOk);
                                         break;
                                     }
 
@@ -1189,6 +1678,51 @@ namespace Ripify
             }
         }
 
+        private async Task FinalizeDownloadedTrack(string outPath, TrackInfo track, string? fallbackCoverUrl, CancellationToken token)
+        {
+            if (!File.Exists(outPath)) return;
+
+            if (appSettings.AutoNormalize || appSettings.AutoTrimSilence)
+            {
+                SafeUi(() => progressLbl.Text = $"Mastering audio: {track.Title}");
+                var (ok, err) = await AudioStudioEngine.ApplyPostDownloadProcessing(outPath, appSettings, token);
+                if (!ok && !token.IsCancellationRequested)
+                    LogActivity($"Post-processing skipped for '{track.Title}': {err}", RipPalette.StatusWarn);
+            }
+
+            await ApplyTrackMetadata(outPath, track, fallbackCoverUrl, token);
+            _lastDownloadedFile = outPath;
+        }
+
+        private async Task ApplyTrackMetadata(string filePath, TrackInfo track, string? fallbackCoverUrl, CancellationToken token)
+        {
+            if (!File.Exists(filePath)) return;
+            if (Path.GetExtension(filePath).Equals(".wav", StringComparison.OrdinalIgnoreCase)) return;
+
+            try
+            {
+                byte[]? artBytes;
+                if (!string.IsNullOrWhiteSpace(track.CoverFilePath) && File.Exists(track.CoverFilePath))
+                {
+                    artBytes = await File.ReadAllBytesAsync(track.CoverFilePath, token);
+                }
+                else
+                {
+                    string coverUrl = !string.IsNullOrWhiteSpace(track.CoverUrl)
+                        ? track.CoverUrl
+                        : (fallbackCoverUrl ?? string.Empty);
+
+                    artBytes = await MetadataHelper.DownloadImageAsBytes(coverUrl, token);
+                }
+
+                MetadataHelper.AddTagsToFile(filePath, track.Title, track.Artist, track.Album, artBytes, track.TrackNumber, track.Genre);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                LogActivity($"Tagging skipped for '{track.Title}': {ex.Message}", RipPalette.StatusWarn);
+            }
+        }
+
         private void cancelDownloads_Click(object? sender, EventArgs e)
         {
             if (cts != null)
@@ -1205,48 +1739,103 @@ namespace Ripify
             }
         }
 
-        private async Task ApplyTrackMetadataAsync(string mp3Path, TrackInfo track, string? fallbackCoverUrl, CancellationToken token)
-        {
-            if (!File.Exists(mp3Path)) return;
-
-            try
-            {
-                string coverUrl = !string.IsNullOrWhiteSpace(track.CoverUrl)
-                    ? track.CoverUrl
-                    : (fallbackCoverUrl ?? string.Empty);
-
-                byte[]? artBytes = await MetadataHelper.DownloadImageAsBytesAsync(coverUrl, token);
-                MetadataHelper.AddTagsToFile(mp3Path, track.Title, track.Artist, track.Album, artBytes, track.TrackNumber);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                LogActivity($"Tagging skipped for '{track.Title}': {ex.Message}", RipPalette.StatusWarn);
-            }
-        }
-
         private void PromptCookiesHelper()
         {
             var result = MessageBox.Show(
-                "Missing cookies.txt file — this is required to download tracks from YouTube.\n\n" +
-                "To fix this:\n" +
-                "1. Install the 'Get cookies.txt LOCALLY' Chrome extension.\n" +
-                "2. Export your YouTube cookies while signed in.\n" +
-                "3. Save the exported file as cookies.txt in Ripify's folder.\n\n" +
-                "Open the Chrome extension page now?",
-                "YouTube cookies.txt",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning);
+                "YouTube cookies are needed to download tracks cleanly.\n\n" +
+                "Yes: Sign in to YouTube right inside Ripify (auto-saves cookies.txt, works for Chrome users)\n" +
+                "No: Open Settings to pick a browser (Chrome / Firefox / Edge / Brave)\n" +
+                "Cancel: Close",
+                "YouTube Cookies Setup",
+                MessageBoxButtons.YesNoCancel,
+                MessageBoxIcon.Information);
 
             if (result == DialogResult.Yes)
             {
-                Process.Start(new ProcessStartInfo
+                using var login = new YouTubeLoginDlg();
+                if (login.ShowDialog(this) == DialogResult.OK)
                 {
-                    FileName = "https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc",
-                    UseShellExecute = true
-                });
+                    appSettings.CookieSource = "file";
+                    appSettings.Save();
+                    LogActivity($"Saved {login.ExportedCookieCount} YouTube cookies to cookies.txt.", RipPalette.StatusOk);
+                }
+            }
+            else if (result == DialogResult.No)
+            {
+                btnSettings_Click(btnSettings, EventArgs.Empty);
+                return;
             }
 
             ReloadUserConfigAndStatus();
+        }
+
+        private void txtQueueFilter_TextChanged(object? sender, EventArgs e)
+        {
+            RefreshFilteredTrackList();
+        }
+
+        private void trackList_MouseDown(object? sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Right) return;
+            int idx = trackList.IndexFromPoint(e.Location);
+            if (idx >= 0 && idx < trackList.Items.Count && !trackList.GetSelected(idx))
+            {
+                trackList.ClearSelected();
+                trackList.SetSelected(idx, true);
+            }
+        }
+
+        private async void miQueueListen_Click(object? sender, EventArgs e)
+        {
+            if (trackList.SelectedItem is not TrackInfo track) return;
+            await StartPreviewForTrack(track);
+        }
+
+        private void miQueueEdit_Click(object? sender, EventArgs e)
+        {
+            if (trackList.SelectedItem is not TrackInfo track) return;
+
+            using var dlg = new TrackEditDlg(track);
+            if (dlg.ShowDialog(this) == DialogResult.OK)
+            {
+                trackList.Invalidate();
+                UpdateMiniPlayerSelection(track);
+                LogActivity($"Updated queued track info: {track}", RipPalette.TextSecondary);
+            }
+        }
+
+        private void miQueuePreview_Click(object? sender, EventArgs e)
+        {
+            if (trackList.SelectedItem is not TrackInfo track) return;
+
+            string targetUrl = track.IsDirectYouTube
+                ? track.SourceUrl
+                : $"https://www.youtube.com/results?search_query={Uri.EscapeDataString(track.SearchQuery)}";
+
+            try { Process.Start(new ProcessStartInfo(targetUrl) { UseShellExecute = true }); }
+            catch (Exception ex) { MessageBox.Show($"Could not open browser: {ex.Message}", "Ripify", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        }
+
+        private void miQueueCopy_Click(object? sender, EventArgs e)
+        {
+            var selected = trackList.SelectedItems.OfType<TrackInfo>().Select(t => t.SearchQuery).ToList();
+            if (selected.Count == 0) return;
+
+            try { Clipboard.SetText(string.Join(Environment.NewLine, selected)); } catch { }
+        }
+
+        private void miQueueRemove_Click(object? sender, EventArgs e)
+        {
+            var toRemove = trackList.SelectedItems.OfType<TrackInfo>().ToList();
+            if (toRemove.Count == 0) return;
+
+            if (_previewLoadedTrack != null && toRemove.Contains(_previewLoadedTrack))
+                StopPreviewPlayback(resetUi: true);
+
+            foreach (TrackInfo t in toRemove)
+                trackQueries.Remove(t);
+
+            RefreshFilteredTrackList();
         }
 
         private void btnSelectAll_Click(object? sender, EventArgs e)
@@ -1266,8 +1855,11 @@ namespace Ripify
 
         private void btnClearQueue_Click(object? sender, EventArgs e)
         {
+            StopPreviewPlayback(resetUi: true);
+            txtQueueFilter.Text = string.Empty;
             trackList.Items.Clear();
             trackQueries.Clear();
+            _currentCollectionName = string.Empty;
             _taskCounterText = "0/0";
             _percentText = "0%";
             progressBar1.Value = 0;
@@ -1278,6 +1870,7 @@ namespace Ripify
         private void trackList_SelectedIndexChanged(object? sender, EventArgs e)
         {
             UpdateTransportMeta();
+            UpdateMiniPlayerSelection(trackList.SelectedItem as TrackInfo);
         }
 
         private void lblEmptyQueue_Click(object? sender, EventArgs e)
@@ -1298,14 +1891,15 @@ namespace Ripify
             using var settings = new Settings();
             settings.ShowDialog(this);
             ReloadUserConfigAndStatus();
-            LogActivity("Reloaded settings from UserCFG.ini.", RipPalette.TextSecondary);
+            SyncStudioDefaultsFromSettings();
+            LogActivity($"Reloaded settings ({appSettings.FormatSummary}, cookies: {CookieHelper.GetDisplayLabel(appSettings.CookieSource)}, {concurrentDownloads} thread(s)).", RipPalette.TextSecondary);
         }
 
         private void btnOpenOutput_Click(object? sender, EventArgs e)
         {
-            string target = !string.IsNullOrWhiteSpace(downloadsPath) && Directory.Exists(downloadsPath)
-                ? downloadsPath
-                : (!string.IsNullOrWhiteSpace(saveFolder) && Directory.Exists(saveFolder) ? saveFolder : string.Empty);
+            string target = !string.IsNullOrWhiteSpace(saveFolder) && Directory.Exists(saveFolder)
+                ? saveFolder
+                : (!string.IsNullOrWhiteSpace(downloadsPath) && Directory.Exists(downloadsPath) ? downloadsPath : string.Empty);
 
             if (string.IsNullOrEmpty(target))
             {
@@ -1319,14 +1913,7 @@ namespace Ripify
         private void statusCookies_Click(object? sender, EventArgs e)
         {
             ReloadUserConfigAndStatus();
-            if (!File.Exists(cookiesPath))
-            {
-                PromptCookiesHelper();
-            }
-            else
-            {
-                MessageBox.Show($"cookies.txt found and ready:\n{cookiesPath}", "YouTube Cookies Ready", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            }
+            PromptCookiesHelper();
         }
 
         private void btnCopyLog_Click(object? sender, EventArgs e)
@@ -1381,7 +1968,7 @@ namespace Ripify
         private void rowReloadConfig_Click(object? sender, EventArgs e)
         {
             ReloadUserConfigAndStatus();
-            LogActivity("Reloaded UserCFG.ini and re-checked cookies.txt.", RipPalette.StatusOk);
+            LogActivity("Reloaded UserCFG.ini and re-checked cookies status.", RipPalette.StatusOk);
         }
 
         private async void rowUpdateYtDlp_Click(object? sender, EventArgs e)
@@ -1391,7 +1978,7 @@ namespace Ripify
 
             try
             {
-                var result = await YtDlpUpdater.CheckAndUpdateAsync(
+                var result = await YtDlpUpdater.CheckAndUpdate(
                     ytDlpPath,
                     forceCheck: true,
                     onStatus: msg => LogActivity(msg, RipPalette.TextPrimary));
@@ -1405,7 +1992,7 @@ namespace Ripify
             }
         }
 
-        private void btnRipifyGitHub_Click(object sender, EventArgs e)
+        private void btnRipifyGitHub_Click(object? sender, EventArgs e)
         {
             try
             {
@@ -1418,7 +2005,7 @@ namespace Ripify
             }
         }
 
-        private void btnBMAC_Click(object sender, EventArgs e)
+        private void btnBMAC_Click(object? sender, EventArgs e)
         {
             try
             {
@@ -1427,7 +2014,1018 @@ namespace Ripify
             catch (Exception ex)
             {
                 ExceptionHandler.LogError(ex);
-                MessageBox.Show($"Could not open GitHub link: {ex.Message}", "Ripify", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show($"Could not open Buy Me a Coffee link: {ex.Message}", "Ripify", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void InitializeMiniPlayer()
+        {
+            _previewPlayer.SetVolume(appSettings.PreviewVolume);
+            lblPreviewTime.Text = "00:00 / -00:00";
+        }
+
+        private void DisposePreviewResources()
+        {
+            try
+            {
+                _previewCts?.Cancel();
+                _previewCts?.Dispose();
+                _previewCts = null;
+                previewPlaybackTimer?.Stop();
+                _previewPlayer.Dispose();
+                SetMiniPlayerCover(null);
+            }
+            catch { }
+        }
+
+        private void StopPreviewPlayback(bool resetUi = false)
+        {
+            try { _previewCts?.Cancel(); } catch { }
+            previewPlaybackTimer.Stop();
+            _previewPlayer.Close();
+            _previewLoading = false;
+            _previewLoadedTrack = null;
+
+            btnPreviewPlay.Text = "▶";
+            btnPreviewStop.Enabled = false;
+            miniWaveform.Clear();
+            lblPreviewTime.Text = "00:00 / -00:00";
+
+            if (resetUi)
+            {
+                lblPreviewTitle.Text = "Select a track to preview";
+                lblPreviewArtist.Text = "Click ▶ to listen before ripping";
+                btnPreviewPlay.Enabled = false;
+                SetMiniPlayerCover(null);
+            }
+            else
+            {
+                btnPreviewPlay.Enabled = trackList.SelectedItem is TrackInfo;
+            }
+        }
+
+        private void UpdateMiniPlayerSelection(TrackInfo? track)
+        {
+            if (track == null)
+            {
+                if (!_previewPlayer.IsPlaying && !_previewLoading)
+                {
+                    lblPreviewTitle.Text = "Select a track to preview";
+                    lblPreviewArtist.Text = "Click ▶ to listen before ripping";
+                    btnPreviewPlay.Enabled = false;
+                    SetMiniPlayerCover(null);
+                }
+                return;
+            }
+
+            if (ReferenceEquals(track, _previewLoadedTrack) && (_previewPlayer.IsLoaded || _previewLoading))
+            {
+                btnPreviewPlay.Enabled = !_previewLoading;
+                return;
+            }
+
+            if (!_previewPlayer.IsPlaying && !_previewLoading)
+            {
+                lblPreviewTitle.Text = track.Title;
+                lblPreviewArtist.Text = !string.IsNullOrWhiteSpace(track.Artist) ? track.Artist : "Ready to preview";
+                btnPreviewPlay.Text = "▶";
+                btnPreviewPlay.Enabled = true;
+                btnPreviewStop.Enabled = false;
+                miniWaveform.Clear();
+                lblPreviewTime.Text = track.HasChapterRange
+                    ? $"{FormatShortTime(0)} / -{FormatShortTime(track.ChapterEndSeconds!.Value - track.ChapterStartSeconds!.Value)}"
+                    : "00:00 / -00:00";
+
+                _ = LoadMiniPlayerCoverAsync(track);
+            }
+            else
+            {
+                btnPreviewPlay.Enabled = !_previewLoading;
+            }
+        }
+
+        private async Task LoadMiniPlayerCoverAsync(TrackInfo track)
+        {
+            try
+            {
+                byte[]? bytes = null;
+                if (!string.IsNullOrWhiteSpace(track.CoverFilePath) && File.Exists(track.CoverFilePath))
+                {
+                    bytes = await File.ReadAllBytesAsync(track.CoverFilePath);
+                }
+                else if (!string.IsNullOrWhiteSpace(track.CoverUrl))
+                {
+                    bytes = await MetadataHelper.DownloadImageAsBytes(track.CoverUrl);
+                }
+
+                if (IsDisposed) return;
+
+                if (ReferenceEquals(trackList.SelectedItem, track) || ReferenceEquals(_previewLoadedTrack, track))
+                {
+                    SafeUi(() => SetMiniPlayerCover(bytes));
+                }
+            }
+            catch { }
+        }
+
+        private void SetMiniPlayerCover(byte[]? imageBytes)
+        {
+            Image? old = picPreviewCover.Image;
+            picPreviewCover.Image = null;
+            old?.Dispose();
+
+            if (imageBytes is not { Length: > 0 })
+                return;
+
+            try
+            {
+                using var ms = new MemoryStream(imageBytes);
+                using var temp = Image.FromStream(ms);
+                picPreviewCover.Image = new Bitmap(temp);
+            }
+            catch { }
+        }
+
+        private async void btnPreviewPlay_Click(object? sender, EventArgs e)
+        {
+            if (_previewLoading) return;
+
+            TrackInfo? selected = trackList.SelectedItem as TrackInfo;
+            if (selected == null && _previewLoadedTrack == null) return;
+
+            if (_previewLoadedTrack != null && (selected == null || ReferenceEquals(selected, _previewLoadedTrack)) && _previewPlayer.IsLoaded)
+            {
+                if (_previewPlayer.IsPlaying)
+                {
+                    _previewPlayer.Pause();
+                    previewPlaybackTimer.Stop();
+                    btnPreviewPlay.Text = "▶";
+                }
+                else
+                {
+                    PauseStudioPlayerIfPlaying();
+                    if (_previewPlayer.IsPaused)
+                        _previewPlayer.PlayOrResume(miniWaveform.PositionSeconds);
+                    else
+                        _previewPlayer.PlayFrom(miniWaveform.PositionSeconds);
+
+                    previewPlaybackTimer.Start();
+                    btnPreviewPlay.Text = "❚❚";
+                }
+                return;
+            }
+
+            if (selected != null)
+                await StartPreviewForTrack(selected);
+        }
+
+        private async Task StartPreviewForTrack(TrackInfo track)
+        {
+            PauseStudioPlayerIfPlaying();
+
+            try { _previewCts?.Cancel(); } catch { }
+            _previewCts?.Dispose();
+            _previewCts = new CancellationTokenSource();
+            CancellationToken ct = _previewCts.Token;
+
+            previewPlaybackTimer.Stop();
+            _previewPlayer.Close();
+
+            _previewLoadedTrack = track;
+            _previewLoading = true;
+            btnPreviewPlay.Enabled = false;
+            btnPreviewStop.Enabled = true;
+            btnPreviewPlay.Text = "…";
+            lblPreviewTitle.Text = track.Title;
+            lblPreviewArtist.Text = !string.IsNullOrWhiteSpace(track.Artist) ? track.Artist : "Resolving stream...";
+            lblPreviewTime.Text = "Loading...";
+            miniWaveform.SetLoading(true);
+            _ = LoadMiniPlayerCoverAsync(track);
+
+            try
+            {
+                string videoUrl = track.IsDirectYouTube ? track.SourceUrl : track.ResolvedYouTubeUrl;
+
+                if (string.IsNullOrWhiteSpace(videoUrl))
+                {
+                    var youtube = new YoutubeClient();
+                    int limit = appSettings.SmartYouTubeMatch ? 6 : 3;
+                    var candidates = new List<VideoSearchResult>();
+
+                    await foreach (var v in youtube.Search.GetVideosAsync(track.SearchQuery).Take(limit).WithCancellation(ct))
+                    {
+                        if (!string.IsNullOrEmpty(v?.Url))
+                            candidates.Add(v);
+                    }
+
+                    VideoSearchResult? best = appSettings.SmartYouTubeMatch
+                        ? candidates.OrderByDescending(v => MetadataHelper.ScoreYouTubeCandidate(track, v.Title, v.Author.ChannelTitle, v.Duration)).FirstOrDefault()
+                        : candidates.FirstOrDefault();
+
+                    if (best == null)
+                        throw new InvalidOperationException("No matching YouTube track found to preview.");
+
+                    videoUrl = best.Url;
+                    track.ResolvedYouTubeUrl = videoUrl;
+
+                    if (string.IsNullOrWhiteSpace(track.CoverUrl) && string.IsNullOrWhiteSpace(track.CoverFilePath))
+                    {
+                        string? ytThumb = best.Thumbnails.OrderByDescending(t => t.Resolution.Area).FirstOrDefault()?.Url;
+                        if (!string.IsNullOrWhiteSpace(ytThumb))
+                        {
+                            track.CoverUrl = ytThumb;
+                            _ = LoadMiniPlayerCoverAsync(track);
+                        }
+                    }
+                }
+
+                WaveformLoadResult result = await AudioStudioEngine.DownloadAndDecodePreview(videoUrl, appSettings, 220, ct);
+                ct.ThrowIfCancellationRequested();
+
+                _previewPlayer.Load(result.PreviewWavPath);
+                _previewPlayer.SetVolume(sldPreviewVolume.Value);
+                miniWaveform.SetWaveform(result.Peaks, result.DurationSeconds);
+
+                double startPos = track.HasChapterRange ? Math.Clamp(track.ChapterStartSeconds!.Value, 0, result.DurationSeconds) : 0;
+                miniWaveform.PositionSeconds = startPos;
+                _previewPlayer.PlayFrom(startPos);
+
+                _previewLoading = false;
+                btnPreviewPlay.Enabled = true;
+                btnPreviewStop.Enabled = true;
+                btnPreviewPlay.Text = "❚❚";
+                lblPreviewArtist.Text = !string.IsNullOrWhiteSpace(track.Artist) ? track.Artist : "Playing preview";
+                UpdatePreviewTimeLabel(startPos, result.DurationSeconds);
+                previewPlaybackTimer.Start();
+            }
+            catch (OperationCanceledException)
+            {
+                _previewLoading = false;
+            }
+            catch (Exception ex)
+            {
+                _previewLoading = false;
+                miniWaveform.Clear();
+                btnPreviewPlay.Text = "▶";
+                btnPreviewPlay.Enabled = trackList.SelectedItem is TrackInfo;
+                btnPreviewStop.Enabled = false;
+                lblPreviewTime.Text = "00:00 / -00:00";
+                lblPreviewArtist.Text = "Preview failed (check Session log)";
+                LogActivity($"Preview failed for '{track}': {ex.Message}", RipPalette.StatusWarn);
+            }
+        }
+
+        private void btnPreviewStop_Click(object? sender, EventArgs e)
+        {
+            StopPreviewPlayback(resetUi: false);
+            UpdateMiniPlayerSelection(trackList.SelectedItem as TrackInfo);
+        }
+
+        private void miniWaveform_SeekRequested(object? sender, double seconds)
+        {
+            if (!_previewPlayer.IsLoaded) return;
+            _previewPlayer.Seek(seconds);
+            UpdatePreviewTimeLabel(seconds, miniWaveform.DurationSeconds);
+        }
+
+        private void previewPlaybackTimer_Tick(object? sender, EventArgs e)
+        {
+            if (!_previewPlayer.IsLoaded)
+            {
+                previewPlaybackTimer.Stop();
+                btnPreviewPlay.Text = "▶";
+                return;
+            }
+
+            double pos = _previewPlayer.GetPositionSeconds();
+            double dur = miniWaveform.DurationSeconds;
+            miniWaveform.PositionSeconds = pos;
+            UpdatePreviewTimeLabel(pos, dur);
+
+            bool hitChapterEnd = _previewLoadedTrack is { HasChapterRange: true } &&
+                                 pos >= _previewLoadedTrack.ChapterEndSeconds!.Value;
+
+            if (hitChapterEnd || !_previewPlayer.IsPlaying)
+            {
+                previewPlaybackTimer.Stop();
+                _previewPlayer.Pause();
+                btnPreviewPlay.Text = "▶";
+            }
+        }
+
+        private void UpdatePreviewTimeLabel(double currentSec, double totalSec)
+        {
+            double remaining = Math.Max(0, totalSec - currentSec);
+            lblPreviewTime.Text = $"{FormatShortTime(currentSec)} / -{FormatShortTime(remaining)}";
+        }
+
+        private void sldPreviewVolume_ValueChanged(object? sender, EventArgs e)
+        {
+            _previewPlayer.SetVolume(sldPreviewVolume.Value);
+            if (!_syncingVolumes)
+            {
+                appSettings.PreviewVolume = sldPreviewVolume.Value;
+                appSettings.Save();
+            }
+        }
+
+        private void PausePreviewPlayerIfPlaying()
+        {
+            if (_previewPlayer.IsPlaying)
+            {
+                _previewPlayer.Pause();
+                previewPlaybackTimer.Stop();
+                btnPreviewPlay.Text = "▶";
+            }
+        }
+
+        private void InitializeStudioTab()
+        {
+            cmbStudioFx.SelectedIndex = 0;
+            SyncStudioDefaultsFromSettings();
+        }
+
+        private void SyncStudioDefaultsFromSettings()
+        {
+            cmbStudioFormat.SelectedIndex = appSettings.FileExtension switch
+            {
+                "m4a" => 1,
+                "flac" => 2,
+                "wav" => 3,
+                "opus" => 4,
+                _ => 0
+            };
+
+            cmbStudioBitrate.SelectedIndex = appSettings.AudioBitrate switch
+            {
+                "256k" => 1,
+                "192k" => 2,
+                "128k" => 3,
+                _ => 0
+            };
+
+            UpdateStudioBitrateState();
+        }
+
+        private void DisposeStudioResources()
+        {
+            try
+            {
+                studioPlaybackTimer?.Stop();
+                _studioPlayer.Dispose();
+                AudioStudioEngine.CleanupTempPreviews();
+            }
+            catch { }
+        }
+
+        private void PauseStudioPlayerIfPlaying()
+        {
+            if (_studioPlayer.IsPlaying)
+            {
+                _studioPlayer.Pause();
+                studioPlaybackTimer.Stop();
+                btnStudioPlay.Text = "▶ Play";
+            }
+        }
+
+        private void sldStudioVolume_ValueChanged(object? sender, EventArgs e)
+        {
+            _studioPlayer.SetVolume(sldStudioVolume.Value);
+            if (!_syncingVolumes)
+            {
+                appSettings.StudioVolume = sldStudioVolume.Value;
+                appSettings.Save();
+            }
+        }
+
+        private void UpdateStudioBitrateState()
+        {
+            bool lossless = cmbStudioFormat.SelectedIndex is 2 or 3;
+            cmbStudioBitrate.Enabled = !lossless;
+        }
+
+        private string GetSelectedStudioFormat() => cmbStudioFormat.SelectedIndex switch
+        {
+            1 => "m4a",
+            2 => "flac",
+            3 => "wav",
+            4 => "opus",
+            _ => "mp3"
+        };
+
+        private string GetSelectedStudioBitrate() => cmbStudioBitrate.SelectedIndex switch
+        {
+            1 => "256k",
+            2 => "192k",
+            3 => "128k",
+            _ => "320k"
+        };
+
+        private void SetStudioBusy(bool busy, string? statusText = null)
+        {
+            _studioBusy = busy;
+            bool hasFile = !string.IsNullOrWhiteSpace(_studioCurrentFile) && File.Exists(_studioCurrentFile);
+
+            btnStudioOpen.Enabled = !busy;
+            btnStudioLoadLast.Enabled = !busy;
+            btnStudioBatchRun.Enabled = !busy;
+            btnStudioPlay.Enabled = !busy && hasFile && _studioPlayer.IsLoaded;
+            btnStudioStop.Enabled = !busy && hasFile && _studioPlayer.IsLoaded;
+            btnStudioResetTrim.Enabled = !busy && hasFile && studioWaveform.DurationSeconds > 0;
+            btnStudioCoverFile.Enabled = !busy && hasFile;
+            btnStudioCoverClear.Enabled = !busy && hasFile;
+            btnStudioSaveTags.Enabled = !busy && hasFile;
+            btnStudioRenameFromTags.Enabled = !busy && hasFile;
+            btnStudioExport.Enabled = !busy && hasFile;
+            btnStudioPreviewFx.Enabled = !busy && hasFile;
+            btnStudioClearFx.Enabled = !busy && hasFile && (_studioFxPreviewActive || HasAnyStudioFilterSelected());
+            if (statusText != null)
+                lblStudioStatus.Text = statusText;
+        }
+
+        private async Task LoadAudioFileIntoStudio(string filePath)
+        {
+            if (_studioBusy || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+                return;
+
+            studioPlaybackTimer.Stop();
+            _studioPlayer.Close();
+            btnStudioPlay.Text = "▶ Play";
+
+            _studioCurrentFile = filePath;
+            lblStudioFile.Text = Path.GetFileName(filePath);
+            lblStudioFile.ForeColor = RipPalette.TextPrimary;
+            lblTagStatus.Text = string.Empty;
+            prgStudio.Value = 20;
+
+            SetStudioBusy(true, $"Decoding waveform: {Path.GetFileName(filePath)}...");
+
+            try
+            {
+                var result = await AudioStudioEngine.DecodeForStudio(filePath, 480);
+
+                _studioPlayer.Load(result.PreviewWavPath);
+                _studioPlayer.SetVolume(sldStudioVolume.Value);
+                studioWaveform.SetWaveform(result.Peaks, result.DurationSeconds);
+                _studioFxPreviewActive = false;
+                _studioOrigDuration = result.DurationSeconds;
+                _studioOrigTrimStart = 0;
+                _studioOrigTrimEnd = result.DurationSeconds;
+
+                LocalAudioTags tags = MetadataHelper.ReadTagsFromFile(filePath);
+                txtTagTitle.Text = tags.Title;
+                txtTagArtist.Text = tags.Artist;
+                txtTagAlbum.Text = tags.Album;
+                txtTagGenre.Text = tags.Genre;
+                numTagTrack.Value = Math.Clamp(tags.TrackNumber, (int)numTagTrack.Minimum, (int)numTagTrack.Maximum);
+                _studioCoverBytes = tags.CoverArtBytes;
+                _studioCoverCleared = false;
+                SetStudioCoverPreview(_studioCoverBytes);
+
+                string ext = Path.GetExtension(filePath).TrimStart('.').ToLowerInvariant();
+                cmbStudioFormat.SelectedIndex = ext switch
+                {
+                    "m4a" => 1,
+                    "flac" => 2,
+                    "wav" => 3,
+                    "opus" => 4,
+                    _ => 0
+                };
+                UpdateStudioBitrateState();
+
+                prgStudio.Value = 0;
+                LogActivity($"Studio loaded: {Path.GetFileName(filePath)} ({TimeSpan.FromSeconds(result.DurationSeconds):mm\\:ss})", RipPalette.TextPrimary);
+                SetStudioBusy(false, $"Loaded: {Path.GetFileName(filePath)} | Space: Play, I/O: Trim, Arrows: Seek");
+            }
+            catch (Exception ex)
+            {
+                _studioCurrentFile = string.Empty;
+                studioWaveform.Clear();
+                prgStudio.Value = 0;
+                lblStudioFile.Text = "No audio file loaded";
+                lblStudioFile.ForeColor = RipPalette.TextSecondary;
+                LogActivity($"Studio decode error: {ex.Message}", RipPalette.VinylRedBright);
+                SetStudioBusy(false, $"Could not load file: {ex.Message}");
+                MessageBox.Show($"Could not decode audio file:\n{ex.Message}", "Ripify Studio", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void SetStudioCoverPreview(byte[]? imageBytes)
+        {
+            Image? old = picStudioCover.Image;
+            picStudioCover.Image = null;
+            old?.Dispose();
+
+            if (imageBytes is not { Length: > 0 })
+                return;
+
+            try
+            {
+                using var ms = new MemoryStream(imageBytes);
+                using var temp = Image.FromStream(ms);
+                picStudioCover.Image = new Bitmap(temp);
+            }
+            catch { }
+        }
+
+        private void Studio_DragEnter(object? sender, DragEventArgs e)
+        {
+            if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+                e.Effect = DragDropEffects.Copy;
+        }
+
+        private async void Studio_DragDrop(object? sender, DragEventArgs e)
+        {
+            if (e.Data?.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0)
+                return;
+
+            string first = files.FirstOrDefault(f => File.Exists(f)) ?? string.Empty;
+            if (!string.IsNullOrEmpty(first))
+                await LoadAudioFileIntoStudio(first);
+        }
+
+        private async void btnStudioOpen_Click(object? sender, EventArgs e)
+        {
+            if (!string.IsNullOrWhiteSpace(downloadsPath) && Directory.Exists(downloadsPath))
+                ofdStudioAudio.InitialDirectory = downloadsPath;
+
+            if (ofdStudioAudio.ShowDialog(this) == DialogResult.OK)
+                await LoadAudioFileIntoStudio(ofdStudioAudio.FileName);
+        }
+
+        private async void btnStudioLoadLast_Click(object? sender, EventArgs e)
+        {
+            string candidate = _lastDownloadedFile;
+
+            if (string.IsNullOrWhiteSpace(candidate) || !File.Exists(candidate))
+            {
+                string searchDir = !string.IsNullOrWhiteSpace(saveFolder) && Directory.Exists(saveFolder)
+                    ? saveFolder
+                    : (!string.IsNullOrWhiteSpace(downloadsPath) && Directory.Exists(downloadsPath) ? downloadsPath : string.Empty);
+
+                if (!string.IsNullOrEmpty(searchDir))
+                {
+                    string[] exts = { ".mp3", ".m4a", ".flac", ".wav", ".opus" };
+                    candidate = Directory.EnumerateFiles(searchDir, "*.*", SearchOption.TopDirectoryOnly)
+                        .Where(f => exts.Contains(Path.GetExtension(f).ToLowerInvariant()))
+                        .OrderByDescending(File.GetLastWriteTimeUtc)
+                        .FirstOrDefault() ?? string.Empty;
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(candidate) || !File.Exists(candidate))
+            {
+                MessageBox.Show("No recent downloaded audio file found yet. Rip a track or click Open Audio.", "Ripify Studio", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            await LoadAudioFileIntoStudio(candidate);
+        }
+
+        private void btnStudioPlay_Click(object? sender, EventArgs e)
+        {
+            if (!_studioPlayer.IsLoaded) return;
+
+            if (_studioPlayer.IsPlaying)
+            {
+                _studioPlayer.Pause();
+                studioPlaybackTimer.Stop();
+                btnStudioPlay.Text = "▶ Play";
+            }
+            else
+            {
+                PausePreviewPlayerIfPlaying();
+
+                double pos = studioWaveform.PositionSeconds;
+                if (pos < studioWaveform.TrimStartSeconds || pos >= studioWaveform.TrimEndSeconds - 0.1)
+                {
+                    pos = studioWaveform.TrimStartSeconds;
+                    studioWaveform.PositionSeconds = pos;
+                    _studioPlayer.PlayFrom(pos);
+                }
+                else if (_studioPlayer.IsPaused)
+                {
+                    _studioPlayer.PlayOrResume(pos);
+                }
+                else
+                {
+                    _studioPlayer.PlayFrom(pos);
+                }
+
+                studioPlaybackTimer.Start();
+                btnStudioPlay.Text = "❚❚ Pause";
+            }
+        }
+
+        private void btnStudioStop_Click(object? sender, EventArgs e)
+        {
+            if (!_studioPlayer.IsLoaded) return;
+            studioPlaybackTimer.Stop();
+            _studioPlayer.Stop();
+            studioWaveform.PositionSeconds = studioWaveform.TrimStartSeconds;
+            btnStudioPlay.Text = "▶ Play";
+        }
+
+        private void btnStudioResetTrim_Click(object? sender, EventArgs e)
+        {
+            studioWaveform.ResetTrim();
+            lblStudioStatus.Text = "Trim markers reset to full track length.";
+        }
+
+        private void studioWaveform_SeekRequested(object? sender, double seconds)
+        {
+            if (!_studioPlayer.IsLoaded) return;
+            _studioPlayer.Seek(seconds);
+        }
+
+        private void studioWaveform_TrimRangeChanged(object? sender, EventArgs e)
+        {
+            if (!_studioFxPreviewActive)
+            {
+                _studioOrigTrimStart = studioWaveform.TrimStartSeconds;
+                _studioOrigTrimEnd = studioWaveform.TrimEndSeconds;
+            }
+
+            if (studioWaveform.HasActiveTrim)
+            {
+                double kept = Math.Max(0, studioWaveform.TrimEndSeconds - studioWaveform.TrimStartSeconds);
+                lblStudioStatus.Text = $"Trim active | keeping {TimeSpan.FromSeconds(kept):mm\\:ss\\.f} of track.";
+            }
+        }
+
+        private void studioPlaybackTimer_Tick(object? sender, EventArgs e)
+        {
+            if (!_studioPlayer.IsLoaded)
+            {
+                studioPlaybackTimer.Stop();
+                btnStudioPlay.Text = "▶ Play";
+                return;
+            }
+
+            double pos = _studioPlayer.GetPositionSeconds();
+            studioWaveform.PositionSeconds = pos;
+
+            bool hitTrimEnd = studioWaveform.TrimEndSeconds > 0 && pos >= studioWaveform.TrimEndSeconds;
+            if (hitTrimEnd || !_studioPlayer.IsPlaying)
+            {
+                studioPlaybackTimer.Stop();
+                _studioPlayer.Pause();
+                if (hitTrimEnd)
+                    studioWaveform.PositionSeconds = studioWaveform.TrimStartSeconds;
+                btnStudioPlay.Text = "▶ Play";
+            }
+        }
+
+        private void cmbStudioFormat_SelectedIndexChanged(object? sender, EventArgs e)
+        {
+            UpdateStudioBitrateState();
+        }
+
+        private void btnStudioCoverFile_Click(object? sender, EventArgs e)
+        {
+            if (ofdStudioCover.ShowDialog(this) != DialogResult.OK)
+                return;
+
+            try
+            {
+                _studioCoverBytes = File.ReadAllBytes(ofdStudioCover.FileName);
+                _studioCoverCleared = false;
+                SetStudioCoverPreview(_studioCoverBytes);
+                lblTagStatus.Text = "Cover loaded | click Save Tags.";
+                lblTagStatus.ForeColor = RipPalette.TextSecondary;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Could not read image: {ex.Message}", "Ripify Studio", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void btnStudioCoverClear_Click(object? sender, EventArgs e)
+        {
+            _studioCoverBytes = null;
+            _studioCoverCleared = true;
+            SetStudioCoverPreview(null);
+            lblTagStatus.Text = "Cover cleared | click Save Tags.";
+            lblTagStatus.ForeColor = RipPalette.TextSecondary;
+        }
+
+        private void btnStudioSaveTags_Click(object? sender, EventArgs e)
+        {
+            if (string.IsNullOrWhiteSpace(_studioCurrentFile) || !File.Exists(_studioCurrentFile))
+                return;
+
+            if (Path.GetExtension(_studioCurrentFile).Equals(".wav", StringComparison.OrdinalIgnoreCase))
+            {
+                MessageBox.Show("WAV files have limited ID3 support. Export as MP3, FLAC, or M4A to embed full tags and cover art.", "Ripify Studio", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            try
+            {
+                MetadataHelper.AddTagsToFile(
+                    _studioCurrentFile,
+                    txtTagTitle.Text.Trim(),
+                    txtTagArtist.Text.Trim(),
+                    txtTagAlbum.Text.Trim(),
+                    _studioCoverBytes,
+                    (int)numTagTrack.Value,
+                    txtTagGenre.Text.Trim(),
+                    clearPicturesIfNull: _studioCoverCleared);
+
+                lblTagStatus.Text = "Tags saved!";
+                lblTagStatus.ForeColor = RipPalette.StatusOk;
+                LogActivity($"Saved tags to: {Path.GetFileName(_studioCurrentFile)}", RipPalette.StatusOk);
+            }
+            catch (Exception ex)
+            {
+                lblTagStatus.Text = "Tag save failed.";
+                lblTagStatus.ForeColor = RipPalette.VinylRedBright;
+                MessageBox.Show($"Could not save tags:\n{ex.Message}", "Ripify Studio", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void btnStudioRenameFromTags_Click(object? sender, EventArgs e)
+        {
+            if (string.IsNullOrWhiteSpace(_studioCurrentFile) || !File.Exists(_studioCurrentFile))
+                return;
+
+            string title = txtTagTitle.Text.Trim();
+            if (string.IsNullOrWhiteSpace(title))
+            {
+                MessageBox.Show("Enter a song Title before renaming the file.", "Rename File", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            var tempTrack = new TrackInfo
+            {
+                Title = title,
+                Artist = txtTagArtist.Text.Trim(),
+                TrackNumber = (int)numTagTrack.Value
+            };
+
+            string dir = Path.GetDirectoryName(_studioCurrentFile)!;
+            string ext = Path.GetExtension(_studioCurrentFile);
+            string newBase = MetadataHelper.BuildFileNameFromPattern(tempTrack, appSettings.FileNamePattern);
+            string newPath = Path.Combine(dir, $"{newBase}{ext}");
+
+            if (newPath.Equals(_studioCurrentFile, StringComparison.OrdinalIgnoreCase))
+            {
+                lblTagStatus.Text = "Filename already matches tags.";
+                lblTagStatus.ForeColor = RipPalette.TextSecondary;
+                return;
+            }
+
+            try
+            {
+                File.Move(_studioCurrentFile, newPath, overwrite: false);
+                _studioCurrentFile = newPath;
+                lblStudioFile.Text = Path.GetFileName(newPath);
+                lblTagStatus.Text = $"Renamed -> {Path.GetFileName(newPath)}";
+                lblTagStatus.ForeColor = RipPalette.StatusOk;
+                LogActivity($"Renamed studio file -> {Path.GetFileName(newPath)}", RipPalette.StatusOk);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Could not rename file:\n{ex.Message}", "Rename File", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private async void btnStudioExport_Click(object? sender, EventArgs e)
+        {
+            if (_studioBusy || string.IsNullOrWhiteSpace(_studioCurrentFile) || !File.Exists(_studioCurrentFile))
+                return;
+
+            string outExt = GetSelectedStudioFormat();
+            string dir = Path.GetDirectoryName(_studioCurrentFile)!;
+            string baseName = Path.GetFileNameWithoutExtension(_studioCurrentFile);
+
+            string outputPath = tglStudioOverwrite.Checked
+                ? Path.Combine(dir, $"{baseName}.{outExt}")
+                : Path.Combine(dir, $"{baseName}_studio.{outExt}");
+
+            studioPlaybackTimer.Stop();
+            _studioPlayer.Pause();
+            btnStudioPlay.Text = "▶ Play";
+
+            var opts = new AudioProcessOptions
+            {
+                InputPath = _studioCurrentFile,
+                OutputPath = outputPath,
+                OutputFormat = outExt,
+                Bitrate = GetSelectedStudioBitrate(),
+                TrimStartSeconds = _studioFxPreviewActive ? _studioOrigTrimStart : studioWaveform.TrimStartSeconds,
+                TrimEndSeconds = _studioFxPreviewActive ? _studioOrigTrimEnd : studioWaveform.TrimEndSeconds,
+                TotalDurationSeconds = _studioFxPreviewActive ? _studioOrigDuration : studioWaveform.DurationSeconds,
+                NormalizeLoudness = tglStudioNormalize.Checked,
+                TrimSilence = tglStudioSilence.Checked,
+                FadeInSeconds = (double)numStudioFadeIn.Value,
+                FadeOutSeconds = (double)numStudioFadeOut.Value,
+                FxPreset = cmbStudioFx.SelectedItem?.ToString() ?? "None",
+                PreserveTags = true
+            };
+
+            prgStudio.Maximum = 100;
+            prgStudio.Value = 35;
+            SetStudioBusy(true, $"Processing {Path.GetFileName(outputPath)} with FFmpeg...");
+
+            var (success, err) = await AudioStudioEngine.ProcessAudio(opts);
+
+            if (success)
+            {
+                prgStudio.Value = 100;
+                LogActivity($"Studio exported: {Path.GetFileName(outputPath)} ({outExt.ToUpperInvariant()}, FX: {opts.FxPreset})", RipPalette.StatusOk);
+                SetStudioBusy(false, $"Exported: {Path.GetFileName(outputPath)}");
+
+                if (outputPath.Equals(_studioCurrentFile, StringComparison.OrdinalIgnoreCase))
+                {
+                    await LoadAudioFileIntoStudio(outputPath);
+                    lblStudioStatus.Text = $"Updated & reloaded: {Path.GetFileName(outputPath)}";
+                }
+                else
+                {
+                    var toast = new ToastForm($"Saved {Path.GetFileName(outputPath)}");
+                    Rectangle wa = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
+                    toast.ShowAt(new Point((wa.Width - toast.Width) / 2, (wa.Height - toast.Height) / 2));
+                }
+            }
+            else
+            {
+                prgStudio.Value = 0;
+                LogActivity($"Studio export failed: {err}", RipPalette.VinylRedBright);
+                SetStudioBusy(false, $"Export failed: {err}");
+                MessageBox.Show($"FFmpeg export failed:\n{err}", "Ripify Studio", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private async void btnStudioBatchRun_Click(object? sender, EventArgs e)
+        {
+            if (_studioBusy) return;
+
+            if (!string.IsNullOrWhiteSpace(downloadsPath) && Directory.Exists(downloadsPath))
+                ofdStudioBatch.InitialDirectory = downloadsPath;
+
+            if (ofdStudioBatch.ShowDialog(this) != DialogResult.OK || ofdStudioBatch.FileNames.Length == 0)
+                return;
+
+            string[] files = ofdStudioBatch.FileNames;
+            string outExt = GetSelectedStudioFormat();
+            string bitrate = GetSelectedStudioBitrate();
+            string fxPreset = cmbStudioFx.SelectedItem?.ToString() ?? "None";
+            bool normalize = tglStudioNormalize.Checked;
+            bool silence = tglStudioSilence.Checked;
+            bool overwrite = tglStudioOverwrite.Checked;
+            double fadeIn = (double)numStudioFadeIn.Value;
+            double fadeOut = (double)numStudioFadeOut.Value;
+
+            prgStudio.Maximum = files.Length;
+            prgStudio.Value = 0;
+            SetStudioBusy(true, $"Batch processing 0/{files.Length} file(s)...");
+            LogActivity($"Studio batch started: {files.Length} file(s) -> {outExt.ToUpperInvariant()} (FX: {fxPreset}, Norm: {normalize}, Silence: {silence})", RipPalette.TextPrimary);
+
+            int okCount = 0;
+            int failCount = 0;
+
+            for (int i = 0; i < files.Length; i++)
+            {
+                string src = files[i];
+                string dir = Path.GetDirectoryName(src)!;
+                string baseName = Path.GetFileNameWithoutExtension(src);
+                string dst = overwrite
+                    ? Path.Combine(dir, $"{baseName}.{outExt}")
+                    : Path.Combine(dir, $"{baseName}_studio.{outExt}");
+
+                lblStudioStatus.Text = $"Batch ({i + 1}/{files.Length}): {Path.GetFileName(src)}";
+
+                var (success, err) = await AudioStudioEngine.ProcessAudio(new AudioProcessOptions
+                {
+                    InputPath = src,
+                    OutputPath = dst,
+                    OutputFormat = outExt,
+                    Bitrate = bitrate,
+                    NormalizeLoudness = normalize,
+                    TrimSilence = silence,
+                    FadeInSeconds = fadeIn,
+                    FadeOutSeconds = fadeOut,
+                    FxPreset = fxPreset,
+                    PreserveTags = true
+                });
+
+                if (success)
+                {
+                    okCount++;
+                    LogActivity($"Batch saved: {Path.GetFileName(dst)}", RipPalette.StatusOk);
+                }
+                else
+                {
+                    failCount++;
+                    LogActivity($"Batch failed ({Path.GetFileName(src)}): {err}", RipPalette.VinylRedBright);
+                }
+
+                prgStudio.Value = i + 1;
+            }
+
+            SetStudioBusy(false, $"Batch complete: {okCount} succeeded, {failCount} failed.");
+            MessageBox.Show($"Batch processing complete.\n\nSucceeded: {okCount}\nFailed: {failCount}", "Ripify Studio", MessageBoxButtons.OK,
+                failCount > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+        }
+
+        private bool HasAnyStudioFilterSelected() =>
+            cmbStudioFx.SelectedIndex > 0 ||
+            tglStudioNormalize.Checked ||
+            tglStudioSilence.Checked ||
+            numStudioFadeIn.Value > 0 ||
+            numStudioFadeOut.Value > 0 ||
+            studioWaveform.HasActiveTrim;
+
+        private async void btnStudioPreviewFx_Click(object? sender, EventArgs e)
+        {
+            if (_studioBusy || string.IsNullOrWhiteSpace(_studioCurrentFile) || !File.Exists(_studioCurrentFile))
+                return;
+
+            if (!_studioFxPreviewActive)
+            {
+                _studioOrigTrimStart = studioWaveform.TrimStartSeconds;
+                _studioOrigTrimEnd = studioWaveform.TrimEndSeconds;
+            }
+
+            string fxName = cmbStudioFx.SelectedItem?.ToString() ?? "None";
+            var opts = new AudioProcessOptions
+            {
+                InputPath = _studioCurrentFile,
+                TrimStartSeconds = _studioOrigTrimStart,
+                TrimEndSeconds = _studioOrigTrimEnd,
+                TotalDurationSeconds = _studioOrigDuration,
+                NormalizeLoudness = tglStudioNormalize.Checked,
+                TrimSilence = tglStudioSilence.Checked,
+                FadeInSeconds = (double)numStudioFadeIn.Value,
+                FadeOutSeconds = (double)numStudioFadeOut.Value,
+                FxPreset = fxName
+            };
+
+            studioPlaybackTimer.Stop();
+            _studioPlayer.Close();
+            btnStudioPlay.Text = "▶ Play";
+            prgStudio.Maximum = 100;
+            prgStudio.Value = 40;
+            SetStudioBusy(true, $"Rendering live filter preview ({fxName})...");
+
+            try
+            {
+                var result = await AudioStudioEngine.RenderStudioFilterPreview(opts, 480);
+
+                _studioFxPreviewActive = true;
+                _studioPlayer.Load(result.PreviewWavPath);
+                _studioPlayer.SetVolume(sldStudioVolume.Value);
+                studioWaveform.SetWaveform(result.Peaks, result.DurationSeconds);
+
+                PausePreviewPlayerIfPlaying();
+                _studioPlayer.PlayFrom(0);
+                studioPlaybackTimer.Start();
+                btnStudioPlay.Text = "❚❚ Pause";
+
+                prgStudio.Value = 0;
+                LogActivity($"Studio filter preview applied (FX: {fxName}, Norm: {opts.NormalizeLoudness}, Silence: {opts.TrimSilence}).", RipPalette.StatusOk);
+                SetStudioBusy(false, $"Filters applied (live preview) | Click Remove Filters to revert or Apply & Export to save.");
+            }
+            catch (Exception ex)
+            {
+                prgStudio.Value = 0;
+                LogActivity($"Studio filter preview failed: {ex.Message}", RipPalette.VinylRedBright);
+                SetStudioBusy(false, $"Filter preview failed: {ex.Message}");
+                MessageBox.Show($"Could not preview filters:\n{ex.Message}", "Ripify Studio", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private async void btnStudioClearFx_Click(object? sender, EventArgs e)
+        {
+            if (_studioBusy || string.IsNullOrWhiteSpace(_studioCurrentFile) || !File.Exists(_studioCurrentFile))
+                return;
+
+            cmbStudioFx.SelectedIndex = 0;
+            tglStudioNormalize.Checked = false;
+            tglStudioSilence.Checked = false;
+            numStudioFadeIn.Value = 0;
+            numStudioFadeOut.Value = 0;
+
+            if (_studioFxPreviewActive)
+            {
+                double restoreStart = _studioOrigTrimStart;
+                double restoreEnd = _studioOrigTrimEnd;
+
+                await LoadAudioFileIntoStudio(_studioCurrentFile);
+
+                if (restoreEnd > restoreStart + 0.5 && restoreEnd <= studioWaveform.DurationSeconds)
+                {
+                    studioWaveform.TrimStartSeconds = restoreStart;
+                    studioWaveform.TrimEndSeconds = restoreEnd;
+                }
+
+                lblStudioStatus.Text = "Filters removed | restored clean original audio.";
+            }
+            else
+            {
+                lblStudioStatus.Text = "Filter settings reset to None.";
+                SetStudioBusy(false);
             }
         }
     }

@@ -49,7 +49,7 @@ namespace Ripify.Helpers
             catch { }
         }
 
-        public static async Task<string> GetLocalVersionAsync(string ytDlpPath, CancellationToken ct = default)
+        public static async Task<string> GetLocalVersion(string ytDlpPath, CancellationToken ct = default)
         {
             if (!File.Exists(ytDlpPath)) return string.Empty;
 
@@ -76,7 +76,7 @@ namespace Ripify.Helpers
             }
         }
 
-        public static async Task<YtDlpUpdateResult> CheckAndUpdateAsync(
+        public static async Task<YtDlpUpdateResult> CheckAndUpdate(
             string ytDlpPath,
             bool forceCheck,
             DateTime? attemptStartedUtc = null,
@@ -88,19 +88,19 @@ namespace Ripify.Helpers
             {
                 if (!forceCheck && attemptStartedUtc.HasValue && _lastUpdateAppliedUtc > attemptStartedUtc.Value)
                 {
-                    string ver = await GetLocalVersionAsync(ytDlpPath, ct);
+                    string ver = await GetLocalVersion(ytDlpPath, ct);
                     return new YtDlpUpdateResult(false, true, ver, ver, $"yt-dlp was just updated to {ver}; retrying track.");
                 }
 
                 if (!forceCheck && (DateTime.UtcNow - _lastCheckUtc) < AutoCheckCooldown)
                 {
-                    string ver = await GetLocalVersionAsync(ytDlpPath, ct);
+                    string ver = await GetLocalVersion(ytDlpPath, ct);
                     return new YtDlpUpdateResult(false, false, ver, ver, "Already checked for yt-dlp updates recently.");
                 }
 
                 _lastCheckUtc = DateTime.UtcNow;
 
-                string localVersion = await GetLocalVersionAsync(ytDlpPath, ct);
+                string localVersion = await GetLocalVersion(ytDlpPath, ct);
                 onStatus?.Invoke($"Checking GitHub for yt-dlp updates (installed: {(string.IsNullOrEmpty(localVersion) ? "unknown" : localVersion)})...");
 
                 string latestTag = string.Empty;
@@ -168,9 +168,9 @@ namespace Ripify.Helpers
                 File.Move(tempPath, ytDlpPath, overwrite: true);
                 _lastUpdateAppliedUtc = DateTime.UtcNow;
 
-                await ClearCacheAsync(ytDlpPath, ct);
+                await ClearCache(ytDlpPath, ct);
 
-                string verified = await GetLocalVersionAsync(ytDlpPath, ct);
+                string verified = await GetLocalVersion(ytDlpPath, ct);
                 return new YtDlpUpdateResult(true, true, verified, latestTag, $"Updated yt-dlp to {verified} and cleared player cache.");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -183,7 +183,7 @@ namespace Ripify.Helpers
             }
         }
 
-        private static async Task ClearCacheAsync(string ytDlpPath, CancellationToken ct)
+        private static async Task ClearCache(string ytDlpPath, CancellationToken ct)
         {
             try
             {

@@ -2,6 +2,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -12,12 +13,23 @@ namespace Ripify.Helpers
 {
     public sealed class TrackInfo
     {
-        public string Title { get; init; } = string.Empty;
-        public string Artist { get; init; } = string.Empty;
-        public string Album { get; init; } = string.Empty;
-        public string CoverUrl { get; init; } = string.Empty;
-        public string SourceUrl { get; init; } = string.Empty;
-        public int TrackNumber { get; init; }
+        public string Title { get; set; } = string.Empty;
+        public string Artist { get; set; } = string.Empty;
+        public string Album { get; set; } = string.Empty;
+        public string Genre { get; set; } = string.Empty;
+        public string CoverUrl { get; set; } = string.Empty;
+        public string SourceUrl { get; set; } = string.Empty;
+        public string ResolvedYouTubeUrl { get; set; } = string.Empty;
+        public string CoverFilePath { get; set; } = string.Empty;
+        public int TrackNumber { get; set; }
+        public double? ChapterStartSeconds { get; set; }
+        public double? ChapterEndSeconds { get; set; }
+
+        public bool HasChapterRange =>
+            ChapterStartSeconds.HasValue &&
+            ChapterEndSeconds.HasValue &&
+            ChapterEndSeconds.Value > ChapterStartSeconds.Value + 0.2;
+
         public bool IsDirectYouTube =>
             !string.IsNullOrWhiteSpace(SourceUrl) &&
             (SourceUrl.Contains("youtube.com", StringComparison.OrdinalIgnoreCase) ||
@@ -29,6 +41,16 @@ namespace Ripify.Helpers
         public override string ToString() => SearchQuery;
     }
 
+    public sealed class LocalAudioTags
+    {
+        public string Title { get; set; } = string.Empty;
+        public string Artist { get; set; } = string.Empty;
+        public string Album { get; set; } = string.Empty;
+        public string Genre { get; set; } = string.Empty;
+        public int TrackNumber { get; set; }
+        public byte[]? CoverArtBytes { get; set; }
+    }
+
     public static class MetadataHelper
     {
         private static readonly HttpClient Http = CreateClient();
@@ -38,6 +60,13 @@ namespace Ripify.Helpers
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex MultiSpaceRegex = new(@"\s{2,}", RegexOptions.Compiled);
+
+        private static readonly string[] PenaltyTerms =
+        {
+            "cover", "karaoke", "instrumental", "1 hour", "10 hours", "loop",
+            "slowed", "reverb", "nightcore", "sped up", "remix", "live",
+            "acoustic", "reaction", "tutorial", "piano", "guitar lesson", "8d audio", "mashup"
+        };
 
         private static HttpClient CreateClient()
         {
@@ -83,15 +112,118 @@ namespace Ripify.Helpers
             };
         }
 
+        public static string SanitizeName(string raw, int maxLen = 150, string fallback = "Unknown")
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return fallback;
+            string clean = raw;
+            foreach (char c in Path.GetInvalidFileNameChars())
+                clean = clean.Replace(c, '_');
+
+            clean = MultiSpaceRegex.Replace(clean, " ").Trim().TrimEnd('.');
+            if (clean.Length > maxLen) clean = clean[..maxLen].TrimEnd(' ', '.');
+            return string.IsNullOrWhiteSpace(clean) ? fallback : clean;
+        }
+
         public static string BuildSafeFileName(string artist, string title)
         {
             string raw = !string.IsNullOrWhiteSpace(artist) ? $"{artist} - {title}" : title;
-            foreach (char c in Path.GetInvalidFileNameChars())
-                raw = raw.Replace(c, '_');
+            return SanitizeName(raw, 150, "Unknown Track");
+        }
 
-            raw = MultiSpaceRegex.Replace(raw, " ").Trim().TrimEnd('.');
-            if (raw.Length > 150) raw = raw[..150].TrimEnd(' ', '.');
-            return string.IsNullOrWhiteSpace(raw) ? "Unknown Track" : raw;
+        public static string BuildFileNameFromPattern(TrackInfo track, string pattern)
+        {
+            string num = track.TrackNumber > 0 ? track.TrackNumber.ToString("00") : "00";
+            string artist = track.Artist.Trim();
+            string title = track.Title.Trim();
+
+            string raw = pattern switch
+            {
+                "01 - Artist - Title" => !string.IsNullOrWhiteSpace(artist) ? $"{num} - {artist} - {title}" : $"{num} - {title}",
+                "01 - Title" => $"{num} - {title}",
+                "Title" => title,
+                _ => !string.IsNullOrWhiteSpace(artist) ? $"{artist} - {title}" : title
+            };
+
+            return SanitizeName(raw, 150, "Unknown Track");
+        }
+
+        public static int ScoreYouTubeCandidate(TrackInfo track, string videoTitle, string channelName, TimeSpan? duration)
+        {
+            int score = 0;
+            string vTitle = (videoTitle ?? string.Empty).ToLowerInvariant();
+            string vChan = (channelName ?? string.Empty).ToLowerInvariant();
+            string reqTitle = (track.Title ?? string.Empty).ToLowerInvariant();
+            string reqArtist = (track.Artist ?? string.Empty).ToLowerInvariant();
+            string primaryArtist = reqArtist.Split(new[] { ',', '&' }, StringSplitOptions.RemoveEmptyEntries)
+                .FirstOrDefault()?.Trim() ?? reqArtist;
+
+            if (vChan.EndsWith(" - topic")) score += 45;
+            if (vTitle.Contains("official audio")) score += 28;
+            else if (vTitle.Contains("official music video") || vTitle.Contains("official video")) score += 12;
+            else if (vTitle.Contains("audio")) score += 8;
+
+            if (!string.IsNullOrWhiteSpace(primaryArtist))
+            {
+                if (vChan.Contains(primaryArtist)) score += 25;
+                if (vTitle.Contains(primaryArtist)) score += 15;
+            }
+
+            if (!string.IsNullOrWhiteSpace(reqTitle))
+            {
+                if (vTitle.Contains(reqTitle)) score += 30;
+                else
+                {
+                    string[] words = reqTitle.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    int matched = words.Count(w => w.Length > 2 && vTitle.Contains(w));
+                    if (words.Length > 0)
+                        score += (int)Math.Round(20.0 * matched / words.Length);
+                }
+            }
+
+            foreach (string term in PenaltyTerms)
+            {
+                if (vTitle.Contains(term) && !reqTitle.Contains(term))
+                    score -= 35;
+            }
+
+            if (duration.HasValue)
+            {
+                double secs = duration.Value.TotalSeconds;
+                if (secs < 45) score -= 40;
+                else if (secs > 720 && !reqTitle.Contains("mix") && !reqTitle.Contains("extended")) score -= 45;
+                else if (secs >= 90 && secs <= 420) score += 10;
+            }
+
+            return score;
+        }
+
+        public static LocalAudioTags ReadTagsFromFile(string filePath)
+        {
+            var result = new LocalAudioTags();
+            if (!System.IO.File.Exists(filePath)) return result;
+
+            try
+            {
+                using var file = TagLib.File.Create(filePath);
+                result.Title = file.Tag.Title ?? string.Empty;
+                result.Artist = file.Tag.Performers is { Length: > 0 }
+                    ? string.Join(", ", file.Tag.Performers)
+                    : (file.Tag.FirstAlbumArtist ?? string.Empty);
+                result.Album = file.Tag.Album ?? string.Empty;
+                result.Genre = file.Tag.FirstGenre ?? string.Empty;
+                result.TrackNumber = (int)file.Tag.Track;
+
+                if (file.Tag.Pictures is { Length: > 0 } && file.Tag.Pictures[0]?.Data?.Data is { Length: > 0 } picData)
+                {
+                    result.CoverArtBytes = (byte[])picData.Clone();
+                }
+            }
+            catch { }
+
+            if (string.IsNullOrWhiteSpace(result.Title))
+                result.Title = Path.GetFileNameWithoutExtension(filePath);
+
+            return result;
         }
 
         public static void AddTagsToFile(
@@ -100,7 +232,9 @@ namespace Ripify.Helpers
             string artist,
             string album,
             byte[]? albumArtBytes,
-            int trackNumber = 0)
+            int trackNumber = 0,
+            string genre = "",
+            bool clearPicturesIfNull = false)
         {
             if (!System.IO.File.Exists(filePath)) return;
 
@@ -109,8 +243,7 @@ namespace Ripify.Helpers
 
             using var file = TagLib.File.Create(filePath);
 
-            if (!string.IsNullOrWhiteSpace(title))
-                file.Tag.Title = title.Trim();
+            file.Tag.Title = title?.Trim() ?? string.Empty;
 
             if (!string.IsNullOrWhiteSpace(artist))
             {
@@ -118,12 +251,15 @@ namespace Ripify.Helpers
                 file.Tag.Performers = artists.Length > 0 ? artists : new[] { artist.Trim() };
                 file.Tag.AlbumArtists = new[] { artists.Length > 0 ? artists[0] : artist.Trim() };
             }
+            else
+            {
+                file.Tag.Performers = Array.Empty<string>();
+                file.Tag.AlbumArtists = Array.Empty<string>();
+            }
 
-            if (!string.IsNullOrWhiteSpace(album))
-                file.Tag.Album = album.Trim();
-
-            if (trackNumber > 0)
-                file.Tag.Track = (uint)trackNumber;
+            file.Tag.Album = album?.Trim() ?? string.Empty;
+            file.Tag.Genres = !string.IsNullOrWhiteSpace(genre) ? new[] { genre.Trim() } : Array.Empty<string>();
+            file.Tag.Track = trackNumber > 0 ? (uint)trackNumber : 0;
 
             if (albumArtBytes is { Length: > 0 })
             {
@@ -143,21 +279,76 @@ namespace Ripify.Helpers
 
                 file.Tag.Pictures = new[] { pic };
             }
+            else if (clearPicturesIfNull)
+            {
+                file.Tag.Pictures = Array.Empty<IPicture>();
+            }
 
             file.Save();
         }
 
-        public static async Task<byte[]?> DownloadImageAsBytesAsync(string imageUrl, CancellationToken ct = default)
+        public static string UpgradeCoverArtUrl(string imageUrl)
+        {
+            if (string.IsNullOrWhiteSpace(imageUrl)) return string.Empty;
+            string url = imageUrl.Trim();
+
+            if (url.Contains("i.scdn.co/image/", StringComparison.OrdinalIgnoreCase))
+            {
+                url = url
+                    .Replace("ab67616d00004851", "ab67616d0000b273", StringComparison.OrdinalIgnoreCase)
+                    .Replace("ab67616d00001e02", "ab67616d0000b273", StringComparison.OrdinalIgnoreCase);
+                return url;
+            }
+
+            if (url.Contains("lh3.googleusercontent.com/", StringComparison.OrdinalIgnoreCase))
+            {
+                return Regex.Replace(url, @"=w\d+-h\d+[^&\s]*", "=w600-h600-l90-rj", RegexOptions.IgnoreCase);
+            }
+
+            if (url.Contains("i.ytimg.com/vi/", StringComparison.OrdinalIgnoreCase))
+            {
+                return Regex.Replace(url, @"/(?:default|mqdefault|hqdefault|sddefault)\.jpg(\?.*)?$", "/maxresdefault.jpg", RegexOptions.IgnoreCase);
+            }
+
+            return url;
+        }
+
+        public static async Task<byte[]?> DownloadImageAsBytes(string imageUrl, CancellationToken ct = default)
         {
             if (string.IsNullOrWhiteSpace(imageUrl)) return null;
-            try
+
+            string upgraded = UpgradeCoverArtUrl(imageUrl);
+            var candidates = new System.Collections.Generic.List<string>();
+
+            if (!string.IsNullOrWhiteSpace(upgraded))
+                candidates.Add(upgraded);
+
+            if (upgraded.EndsWith("/maxresdefault.jpg", StringComparison.OrdinalIgnoreCase))
+                candidates.Add(upgraded[..^"maxresdefault.jpg".Length] + "sddefault.jpg");
+
+            if (!upgraded.Equals(imageUrl, StringComparison.OrdinalIgnoreCase))
+                candidates.Add(imageUrl);
+
+            foreach (string url in candidates)
             {
-                return await Http.GetByteArrayAsync(imageUrl, ct);
+                try
+                {
+                    using var resp = await Http.GetAsync(url, ct);
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        byte[] data = await resp.Content.ReadAsByteArrayAsync(ct);
+                        if (data.Length > 512)
+                            return data;
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch { }
             }
-            catch
-            {
-                return null;
-            }
+
+            return null;
         }
     }
 }
