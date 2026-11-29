@@ -1,4 +1,26 @@
-2.0.0.0
+2.1.0.0
+# Ripify v2.1.0.0
+
+## Search Reliability & Rate-Limit Fixes
+- Added an automatic yt-dlp search fallback (ytsearch) using your signed-in cookies whenever YouTube throttles anonymous searches and starts returning "0 YouTube search results returned" on big playlists.
+- If anonymous search fails twice in a row while yt-dlp search works, Ripify automatically switches straight to yt-dlp search for 15 minutes instead of keeping on hitting the throttle.
+- Added a simplified search query fallback (primary artist + cleaned track title) to catch multi-artist Spotify tracks that fail when searched verbatim.
+- Applied the new search fallback across Spotify ripping, direct URL-bar searches, and the Queue Mini-Player previewer.
+- Added a direct youtube.com/results web search fallback (using your cookies.txt) when anonymous YouTube searches get throttled, giving Ripify a fast 3-step search chain (YoutubeExplode -> Web HTML -> yt-dlp).
+- Fixed a JSON parsing bug in the yt-dlp search fallback where missing thumbnail sizes caused valid search results to be silently dropped.
+- Added search pacing across concurrent download threads and switched to a shared YouTube client so multi-thread rips stop hammering YouTube search all at once.
+- Added search failure diagnostics to the Session tab and download log so you can see the exact error if all search methods return 0 results.
+
+## Queue Selection & Performance Fixes
+- Fixed Ctrl+A in the track queue jumping around to songs starting with "A" instead of selecting everything. Ctrl+A now selects the full track list right away.
+- Fixed the Select All button jumping around and lagging through big playlists. Selecting all tracks is now instant, keeps your scroll position where it is, and stops triggering cover art and UI updates on every single row.
+- Fixed the same bulk selection slowdown on the None button and the queue filter box.
+
+## Playlist Subfolder & Scraper Fixes
+- Fixed the Spotify WebView2 scraper grabbing "Your Library" from the sidebar instead of the actual playlist or album title.
+- Fixed Playlist Subfolders creating duplicate nested folders (like "Your Library\Your Library") when your download folder already ended with the same name.
+
+(Last Update)
 # Ripify v2.0.0.0
 
 ## New Audio Studio Tab
