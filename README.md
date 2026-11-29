@@ -281,3 +281,11 @@ PreviewVolume=85
 - **Extraction Engine**: [yt-dlp on GitHub](https://github.com/yt-dlp/yt-dlp)
 
 If Ripify saves you some time, feel free to star the repo or buy me a coffee to help keep it updated. Thanks for using Ripify!
+
+## Disclaimer
+
+Ripify is an independent, free, open-source project and is not affiliated with, endorsed by, or connected to Spotify, YouTube, or Google in any way. All trademarks, logos, and brand names belong to their respective owners.
+
+Ripify does not bypass Spotify DRM or pull audio files directly from Spotify servers. It is a local front-end wrapper around open-source tools (`yt-dlp`, `FFmpeg`, `TagLibSharp`) and is intended strictly for personal use, archiving audio you own or have permission to download, and working with royalty-free or Creative Commons content.
+
+You are solely responsible for how you use this software and for following your local copyright laws and the Terms of Service of any third-party platform you interact with. This software is provided "as is" under the GNU GPLv3 license with no warranty of any kind. Void Tech Studios and the developer assume no liability for misuse, copyright violations, or account restrictions resulting from the use of this app.
