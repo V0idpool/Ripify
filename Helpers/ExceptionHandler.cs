@@ -45,18 +45,13 @@ namespace Ripify.Helpers
             try
             {
                 string logFilePath = GetLogFilePath();
-
-                // Use a different time format for informational messages if desired, 
-                // but using the full DateTime.Now is generally fine.
                 string logEntry = $"[{DateTime.Now}] - INFO: {message}";
 
-                // Create or append to the log file
                 using (StreamWriter writer = new StreamWriter(logFilePath, true))
                 {
                     writer.WriteLine(logEntry);
                 }
 
-                // Also output to the debug console for immediate visibility
                 System.Diagnostics.Debug.WriteLine(logEntry);
             }
             catch (Exception logEx)

@@ -11,7 +11,7 @@ namespace Ripify.Helpers
      string lpApplicationName,
      string lpKeyName,
      string lpDefault,
-     StringBuilder lpReturnedString, // Change this from string to StringBuilder
+     StringBuilder lpReturnedString,
      int nSize,
      string lpFileName);
 
@@ -45,12 +45,9 @@ namespace Ripify.Helpers
 
             if (!System.IO.File.Exists(Path)) return DefaultValue;
 
-            // Use a StringBuilder instead of Strings.Space for better memory handling with Win32
             StringBuilder sb = new StringBuilder(BufferSize);
             int length = GetPrivateProfileString(Section, Key, DefaultValue, sb, BufferSize, Path);
 
-            // This is the critical fix: .ToString() on StringBuilder only takes 
-            // the characters up to the length returned by the API.
             return sb.ToString().Trim();
         }
 
