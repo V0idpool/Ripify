@@ -1,0 +1,31 @@
+1.8.0.0
+# Ripify v1.8.0.0
+
+## New UI
+- Redid the whole look of the app to match the black and red Ripify icon.
+- Put everything into one top bar with Queue, Session, and About tabs, plus a cookies.txt status indicator, Recent links menu, and Settings button.
+- The track list now uses the full width of the window and splits the song title and artist so long names stop getting cut off.
+- Added a real progress bar at the bottom that updates live while each song downloads, right next to Open Folder, Cancel, and Rip Selected.
+- Added a Session tab with a live log (with Copy and Clear) plus quick shortcuts for your downloads folder, cookies.txt setup, logs, app folder, reloading config, and updating yt-dlp.
+- Moved the About popup into its own tab in the main window and added a button for the Ripify GitHub repo.
+- Updated the Settings, loading progress, toast notifications, and update popup to match the new look.
+
+## Clean File Names & Song Metadata
+- Ripify now grabs the title, artist, album, track number, and cover art from Spotify and YouTube when loading your list.
+- Saved MP3s now use clean "Artist - Title.mp3" file names instead of messy YouTube titles with (Official Video), (Lyrics), [HD], etc.
+- Automatically writes ID3 tags (title, artist, album, track number) and embeds the album cover into every MP3 so they show up properly in Windows Explorer and music players.
+- Direct YouTube links and playlists now download straight from the exact video URL instead of searching YouTube again by title.
+
+## yt-dlp Auto-Updater & Download Fixes
+- Added an auto-updater for yt-dlp. If a download fails (like YouTube throwing 403 errors), Ripify checks GitHub for a newer yt-dlp.exe, swaps it in, clears the old cache, and retries the song on its own.
+- Stopped overwriting yt-dlp, ffmpeg, ffprobe, and qjs on every launch so your updated files actually stick.
+- Updated yt-dlp flags to pull QuickJS challenge components when needed, and added a manual "Update yt-dlp Engine" button in the Session tab.
+- The Session log now prints the actual yt-dlp error when a song fails instead of just saying no YouTube match was found.
+
+## Bug Fixes
+- Fixed the playlist loading popup getting stuck at 00:00:00 and 99% while scanning tracks. It now gives a real time estimate based on the playlist size.
+- Fixed the Recent links dropdown opening in the top left corner of the monitor and styled it to match the rest of the app.
+- Fixed Settings saving the placeholder text into UserCFG.ini when no download folder was picked.
+- Hitting Enter in the URL box now starts fetching right away. Added Select All, None, and Clear buttons above the track list.
+- Added an automatic update check on startup so you know when a new Ripify build is out.
+- Cleaned up a leftover window title on the notification popups.
