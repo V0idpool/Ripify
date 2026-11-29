@@ -1,5 +1,5 @@
 # Ripify
-![Ripify](https://img.shields.io/badge/version-2.0.0.0-darkred) ![Original Release](https://img.shields.io/badge/Originally%20Released-06%2F11%2F2025-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-lightgrey)
+![Ripify](https://img.shields.io/badge/version-2.1.0.0-darkred) ![Original Release](https://img.shields.io/badge/Originally%20Released-06%2F11%2F2025-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-lightgrey)
 
 <p align="center">
   <img src="https://github.com/V0idpool/Ripify/blob/main/iconripify.png" alt="Ripify Logo" width="260" height="260">
