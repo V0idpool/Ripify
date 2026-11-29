@@ -3,6 +3,7 @@
 
 <p align="center">
   <img src="https://github.com/V0idpool/Ripify/blob/main/iconripify.png" alt="Ripify Logo" width="260" height="260">
+  <img width="818" height="560" alt="Screenshot 2026-11-29 031039" src="https://github.com/user-attachments/assets/3856123f-1e46-4126-9f85-b0b262601b2c" />
 </p>
 
 **Ripify** is a free, open-source Windows app for downloading audio from Spotify playlists, albums, and tracks through YouTube, pulling YouTube videos and playlists directly, or searching YouTube straight from the app. It grabs clean file names, full ID3 tags, and HD album covers, and includes a built-in Audio Studio for trimming, tagging, format conversion, audio FX, and batch processing.
