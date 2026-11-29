@@ -9,6 +9,7 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -31,6 +32,12 @@ namespace Ripify
         private CancellationTokenSource? cts;
         private RecentFilesManager? recentLinkManager;
         private AppSettings appSettings = new();
+        private readonly object _searchStateLock = new();
+        private static readonly YoutubeClient SharedYouTube = new();
+        private readonly SemaphoreSlim _searchPaceLock = new(1, 1);
+        private DateTime _lastSearchUtc = DateTime.MinValue;
+        private int _ytExplodeZeroStreak;
+        private DateTime _ytExplodeCooldownUntilUtc = DateTime.MinValue;
         public int concurrentDownloads = 1;
         public string downloadsPath = string.Empty;
         public string saveFolder = string.Empty;
@@ -43,6 +50,11 @@ namespace Ripify
         private TrackInfo? _previewLoadedTrack;
         private bool _previewLoading;
         private bool _syncingVolumes;
+        private bool _suppressSelectionEvents;
+
+        [DllImport("user32.dll")]
+        private static extern nint SendMessage(nint hWnd, int msg, nint wParam, nint lParam);
+        private const int LB_SETSEL = 0x0185;
         private readonly StudioAudioPlayer _studioPlayer = new();
         private string _studioCurrentFile = string.Empty;
         private byte[]? _studioCoverBytes;
@@ -134,6 +146,15 @@ namespace Ripify
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (keyData == (Keys.Control | Keys.A) && tabQueue.Selected && !IsTextInputFocused())
+            {
+                if (trackList.Items.Count > 0)
+                {
+                    SelectAllQueueTracks();
+                    return true;
+                }
+            }
+
             if (tabStudio.Selected && !_studioBusy && _studioPlayer.IsLoaded && !IsTextInputFocused())
             {
                 Keys key = keyData & Keys.KeyCode;
@@ -295,6 +316,7 @@ namespace Ripify
             string filter = txtQueueFilter.Text.Trim();
             var previouslySelected = new HashSet<TrackInfo>(trackList.SelectedItems.OfType<TrackInfo>());
 
+            _suppressSelectionEvents = true;
             trackList.BeginUpdate();
             try
             {
@@ -315,9 +337,11 @@ namespace Ripify
             finally
             {
                 trackList.EndUpdate();
+                _suppressSelectionEvents = false;
             }
 
             UpdateQueueUi();
+            UpdateMiniPlayerSelection(trackList.SelectedItem as TrackInfo);
         }
 
         private (string? Type, string? Id) ExtractPlaylistId(string url)
@@ -388,6 +412,143 @@ namespace Ripify
                 .Replace("hd", "")
                 .Replace("hq", "")
                 .Trim();
+        }
+
+        private static string BuildSimplifiedSearchQuery(TrackInfo track)
+        {
+            string primaryArtist = (track.Artist ?? string.Empty)
+                .Split(new[] { ',', '&', ';' }, StringSplitOptions.RemoveEmptyEntries)
+                .FirstOrDefault()?.Trim() ?? string.Empty;
+
+            string cleanTitle = MetadataHelper.CleanYouTubeTitle(track.Title);
+            int dashIdx = cleanTitle.IndexOf(" - ", StringComparison.Ordinal);
+            if (dashIdx > 2)
+                cleanTitle = cleanTitle[..dashIdx].Trim();
+
+            return !string.IsNullOrWhiteSpace(primaryArtist)
+                ? $"{primaryArtist} {cleanTitle}".Trim()
+                : cleanTitle;
+        }
+
+        private async Task<List<YouTubeSearchCandidate>> SearchYouTubeCandidates(
+             string query,
+             int limit,
+             CancellationToken ct,
+             string? simplifiedFallbackQuery = null)
+        {
+            await _searchPaceLock.WaitAsync(ct);
+            try
+            {
+                TimeSpan sinceLast = DateTime.UtcNow - _lastSearchUtc;
+                if (sinceLast.TotalMilliseconds < 450)
+                    await Task.Delay(450 - (int)sinceLast.TotalMilliseconds, ct);
+
+                var results = new List<YouTubeSearchCandidate>();
+                bool skipYtExplode;
+                string ytExplodeErr = string.Empty;
+
+                lock (_searchStateLock)
+                {
+                    skipYtExplode = DateTime.UtcNow < _ytExplodeCooldownUntilUtc;
+                }
+
+                if (!skipYtExplode)
+                {
+                    try
+                    {
+                        await foreach (var v in SharedYouTube.Search.GetVideosAsync(query).Take(limit).WithCancellation(ct))
+                        {
+                            if (string.IsNullOrEmpty(v?.Url)) continue;
+                            string thumb = v.Thumbnails.OrderByDescending(t => t.Resolution.Area).FirstOrDefault()?.Url ?? string.Empty;
+                            results.Add(new YouTubeSearchCandidate(v.Title, v.Author.ChannelTitle, v.Url, thumb, v.Duration));
+                        }
+
+                        if (results.Count > 0)
+                        {
+                            lock (_searchStateLock) { _ytExplodeZeroStreak = 0; }
+                            return results;
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        ytExplodeErr = ex.Message;
+                    }
+                }
+
+                var (htmlResults, htmlErr) = await AudioStudioEngine.SearchYouTubeViaWebHtml(query, limit, appSettings, ct);
+                if (htmlResults.Count == 0 &&
+                    !string.IsNullOrWhiteSpace(simplifiedFallbackQuery) &&
+                    !simplifiedFallbackQuery.Equals(query, StringComparison.OrdinalIgnoreCase))
+                {
+                    (htmlResults, htmlErr) = await AudioStudioEngine.SearchYouTubeViaWebHtml(simplifiedFallbackQuery, limit, appSettings, ct);
+                }
+
+                if (htmlResults.Count > 0)
+                {
+                    RecordYtExplodeFallbackSuccess(skipYtExplode);
+                    return htmlResults;
+                }
+
+                var (ytDlpResults, ytDlpErr) = await AudioStudioEngine.SearchYouTubeWithYtDlp(query, limit, appSettings, ct);
+                if (ytDlpResults.Count == 0 &&
+                    !string.IsNullOrWhiteSpace(simplifiedFallbackQuery) &&
+                    !simplifiedFallbackQuery.Equals(query, StringComparison.OrdinalIgnoreCase))
+                {
+                    (ytDlpResults, ytDlpErr) = await AudioStudioEngine.SearchYouTubeWithYtDlp(simplifiedFallbackQuery, limit, appSettings, ct);
+                }
+
+                if (ytDlpResults.Count > 0)
+                {
+                    RecordYtExplodeFallbackSuccess(skipYtExplode);
+                    return ytDlpResults;
+                }
+
+                string diag = string.Join(" | ",
+                    new[]
+                    {
+                        string.IsNullOrWhiteSpace(ytExplodeErr) ? null : $"YtExplode: {ytExplodeErr}",
+                        string.IsNullOrWhiteSpace(htmlErr) ? null : $"WebHTML: {htmlErr}",
+                        string.IsNullOrWhiteSpace(ytDlpErr) ? null : $"yt-dlp: {ytDlpErr}"
+                    }.Where(s => s != null));
+
+                if (!string.IsNullOrWhiteSpace(diag))
+                {
+                    ExceptionHandler.LogDownload($"Search failed for '{query}': {diag}");
+                    LogActivity($"Search diagnostic ('{query}'): {diag}", RipPalette.TextMuted);
+                }
+
+                return results;
+            }
+            finally
+            {
+                _lastSearchUtc = DateTime.UtcNow;
+                _searchPaceLock.Release();
+            }
+        }
+
+        private void RecordYtExplodeFallbackSuccess(bool wasAlreadySkipped)
+        {
+            if (wasAlreadySkipped) return;
+
+            bool enteredCooldown = false;
+            lock (_searchStateLock)
+            {
+                _ytExplodeZeroStreak++;
+                if (_ytExplodeZeroStreak >= 2)
+                {
+                    _ytExplodeCooldownUntilUtc = DateTime.UtcNow.AddMinutes(15);
+                    enteredCooldown = true;
+                }
+            }
+
+            if (enteredCooldown)
+            {
+                LogActivity("YouTube anonymous search is throttled | switched to web/yt-dlp search for 15 minutes.", RipPalette.StatusWarn);
+            }
         }
 
         private async Task<(bool Success, string Error, string OutputFilePath)> DownloadAudioFromYoutube(
@@ -632,12 +793,11 @@ namespace Ripify
                     SafeUi(() => progressLbl.Text = $"Searching YouTube for \"{input}\"...");
                     progressForm.UpdateStatusText($"Searching YouTube for \"{input}\"...");
 
-                    await foreach (var video in youtube.Search.GetVideosAsync(input).Take(maxResults))
+                    var searchMatches = await SearchYouTubeCandidates(input, maxResults, CancellationToken.None);
+                    foreach (var video in searchMatches)
                     {
-                        if (string.IsNullOrEmpty(video?.Url)) continue;
                         currentCount++;
-                        string? thumb = video.Thumbnails.OrderByDescending(t => t.Resolution.Area).FirstOrDefault()?.Url;
-                        var track = MetadataHelper.FromYouTubeVideo(video.Title, video.Author.ChannelTitle, video.Url, thumb, currentCount);
+                        var track = MetadataHelper.FromYouTubeVideo(video.Title, video.ChannelName, video.Url, video.ThumbnailUrl, currentCount);
 
                         trackQueries.Add(track);
                         trackList.Items.Add(track);
@@ -1042,7 +1202,7 @@ namespace Ripify
                     var banners = document.querySelectorAll('#onetrust-banner-sdk, .NavBarFooter');
                     banners.forEach(function(b) { b.remove(); });
 
-                    var headerTitleEl = document.querySelector('[data-testid=""entityTitle""] h1, main h1, h1');
+                    var headerTitleEl = document.querySelector('[data-testid=""entityTitle""] h1') || document.querySelector('main h1') || document.querySelector('h1');
                     var collectionTitle = headerTitleEl ? headerTitleEl.textContent.trim() : '';
                     var pageAlbum = (pageType === 'album') ? collectionTitle : '';
 
@@ -1304,7 +1464,8 @@ namespace Ripify
             if (appSettings.PlaylistSubfolder && !string.IsNullOrWhiteSpace(_currentCollectionName))
             {
                 string subName = MetadataHelper.SanitizeName(_currentCollectionName, 80, "Playlist");
-                saveFolder = Path.Combine(rootFolder, subName);
+                string rootLeaf = Path.GetFileName(rootFolder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                saveFolder = rootLeaf.Equals(subName, StringComparison.OrdinalIgnoreCase) ? rootFolder : Path.Combine(rootFolder, subName);
                 Directory.CreateDirectory(saveFolder);
             }
             else
@@ -1542,17 +1703,12 @@ namespace Ripify
                             else
                             {
                                 int fetchLimit = appSettings.SmartYouTubeMatch ? 8 : 5;
-                                var candidates = new List<VideoSearchResult>();
+                                string simplified = BuildSimplifiedSearchQuery(track);
+                                var candidates = await SearchYouTubeCandidates(track.SearchQuery, fetchLimit, token, simplified);
 
-                                await foreach (var v in youtube.Search.GetVideosAsync(track.SearchQuery).Take(fetchLimit).WithCancellation(token))
-                                {
-                                    if (!string.IsNullOrEmpty(v?.Url))
-                                        candidates.Add(v);
-                                }
-
-                                IEnumerable<VideoSearchResult> orderedCandidates = appSettings.SmartYouTubeMatch
+                                IEnumerable<YouTubeSearchCandidate> orderedCandidates = appSettings.SmartYouTubeMatch
                                     ? candidates
-                                        .OrderByDescending(v => MetadataHelper.ScoreYouTubeCandidate(track, v.Title, v.Author.ChannelTitle, v.Duration))
+                                        .OrderByDescending(v => MetadataHelper.ScoreYouTubeCandidate(track, v.Title, v.ChannelName, v.Duration))
                                         .Take(5)
                                     : candidates.Take(5);
 
@@ -1572,8 +1728,7 @@ namespace Ripify
 
                                     if (success)
                                     {
-                                        string? ytThumb = video.Thumbnails.OrderByDescending(t => t.Resolution.Area).FirstOrDefault()?.Url;
-                                        await FinalizeDownloadedTrack(outPath, track, ytThumb, token);
+                                        await FinalizeDownloadedTrack(outPath, track, video.ThumbnailUrl, token);
 
                                         found = true;
                                         LogActivity($"Saved & tagged: {cleanBaseName}.{ext}", RipPalette.StatusOk);
@@ -1838,19 +1993,54 @@ namespace Ripify
             RefreshFilteredTrackList();
         }
 
+        private void SelectAllQueueTracks()
+        {
+            int count = trackList.Items.Count;
+            if (count == 0) return;
+
+            int topIdx = Math.Clamp(trackList.TopIndex, 0, count - 1);
+            _suppressSelectionEvents = true;
+            trackList.BeginUpdate();
+            try
+            {
+                SendMessage(trackList.Handle, LB_SETSEL, (nint)1, (nint)(-1));
+                trackList.SetSelected(topIdx, true);
+                trackList.TopIndex = topIdx;
+            }
+            finally
+            {
+                trackList.EndUpdate();
+                _suppressSelectionEvents = false;
+            }
+
+            UpdateTransportMeta();
+            UpdateMiniPlayerSelection(trackList.SelectedItem as TrackInfo);
+        }
+
         private void btnSelectAll_Click(object? sender, EventArgs e)
         {
-            trackList.BeginUpdate();
-            for (int i = 0; i < trackList.Items.Count; i++)
-                trackList.SetSelected(i, true);
-            trackList.EndUpdate();
-            UpdateTransportMeta();
+            SelectAllQueueTracks();
         }
 
         private void btnSelectNone_Click(object? sender, EventArgs e)
         {
-            trackList.ClearSelected();
+            int topIdx = trackList.TopIndex;
+            _suppressSelectionEvents = true;
+            trackList.BeginUpdate();
+            try
+            {
+                trackList.ClearSelected();
+                if (trackList.Items.Count > 0)
+                    trackList.TopIndex = Math.Clamp(topIdx, 0, trackList.Items.Count - 1);
+            }
+            finally
+            {
+                trackList.EndUpdate();
+                _suppressSelectionEvents = false;
+            }
+
             UpdateTransportMeta();
+            UpdateMiniPlayerSelection(null);
         }
 
         private void btnClearQueue_Click(object? sender, EventArgs e)
@@ -1869,6 +2059,7 @@ namespace Ripify
 
         private void trackList_SelectedIndexChanged(object? sender, EventArgs e)
         {
+            if (_suppressSelectionEvents) return;
             UpdateTransportMeta();
             UpdateMiniPlayerSelection(trackList.SelectedItem as TrackInfo);
         }
@@ -2208,18 +2399,12 @@ namespace Ripify
 
                 if (string.IsNullOrWhiteSpace(videoUrl))
                 {
-                    var youtube = new YoutubeClient();
                     int limit = appSettings.SmartYouTubeMatch ? 6 : 3;
-                    var candidates = new List<VideoSearchResult>();
+                    string simplified = BuildSimplifiedSearchQuery(track);
+                    var candidates = await SearchYouTubeCandidates(track.SearchQuery, limit, ct, simplified);
 
-                    await foreach (var v in youtube.Search.GetVideosAsync(track.SearchQuery).Take(limit).WithCancellation(ct))
-                    {
-                        if (!string.IsNullOrEmpty(v?.Url))
-                            candidates.Add(v);
-                    }
-
-                    VideoSearchResult? best = appSettings.SmartYouTubeMatch
-                        ? candidates.OrderByDescending(v => MetadataHelper.ScoreYouTubeCandidate(track, v.Title, v.Author.ChannelTitle, v.Duration)).FirstOrDefault()
+                    YouTubeSearchCandidate? best = appSettings.SmartYouTubeMatch
+                        ? candidates.OrderByDescending(v => MetadataHelper.ScoreYouTubeCandidate(track, v.Title, v.ChannelName, v.Duration)).FirstOrDefault()
                         : candidates.FirstOrDefault();
 
                     if (best == null)
@@ -2228,14 +2413,10 @@ namespace Ripify
                     videoUrl = best.Url;
                     track.ResolvedYouTubeUrl = videoUrl;
 
-                    if (string.IsNullOrWhiteSpace(track.CoverUrl) && string.IsNullOrWhiteSpace(track.CoverFilePath))
+                    if (string.IsNullOrWhiteSpace(track.CoverUrl) && string.IsNullOrWhiteSpace(track.CoverFilePath) && !string.IsNullOrWhiteSpace(best.ThumbnailUrl))
                     {
-                        string? ytThumb = best.Thumbnails.OrderByDescending(t => t.Resolution.Area).FirstOrDefault()?.Url;
-                        if (!string.IsNullOrWhiteSpace(ytThumb))
-                        {
-                            track.CoverUrl = ytThumb;
-                            _ = LoadMiniPlayerCoverAsync(track);
-                        }
+                        track.CoverUrl = best.ThumbnailUrl;
+                        _ = LoadMiniPlayerCoverAsync(track);
                     }
                 }
 

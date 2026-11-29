@@ -108,5 +108,49 @@ namespace Ripify.Helpers
             File.WriteAllText(outputPath, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             return count;
         }
+
+        public static string BuildYouTubeCookieHeader(AppSettings settings)
+        {
+            string src = (settings.CookieSource ?? "file").ToLowerInvariant();
+            if (src == "none" || !File.Exists(CookiesFilePath))
+                return string.Empty;
+
+            try
+            {
+                long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                var pairs = new List<string>();
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+
+                foreach (string rawLine in File.ReadLines(CookiesFilePath))
+                {
+                    if (string.IsNullOrWhiteSpace(rawLine) || rawLine.StartsWith('#'))
+                        continue;
+
+                    string[] cols = rawLine.Split('\t');
+                    if (cols.Length < 7) continue;
+
+                    string domain = cols[0].Trim();
+                    if (!domain.EndsWith("youtube.com", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (long.TryParse(cols[4].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long exp) &&
+                        exp > 0 && exp < nowUnix)
+                    {
+                        continue;
+                    }
+
+                    string name = cols[5].Trim();
+                    string val = cols[6].Trim();
+                    if (!string.IsNullOrEmpty(name) && seen.Add(name))
+                        pairs.Add($"{name}={val}");
+                }
+
+                return string.Join("; ", pairs);
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
     }
 }

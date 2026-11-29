@@ -48,6 +48,13 @@ namespace Ripify.Helpers
         double DurationSeconds,
         List<YouTubeChapterItem> Chapters);
 
+    public sealed record YouTubeSearchCandidate(
+        string Title,
+        string ChannelName,
+        string Url,
+        string ThumbnailUrl,
+        TimeSpan? Duration);
+
     public static class AudioStudioEngine
     {
         public static readonly string[] FxPresets =
@@ -66,6 +73,7 @@ namespace Ripify.Helpers
         private static string QjsPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "qjs.exe");
         private static string FfmpegDir => AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
         private static string PreviewCacheDir => Path.Combine(Path.GetTempPath(), "RipifyStudio");
+        private static readonly HttpClient WebSearchHttp = CreateSearchHttpClient();
 
         public static void CleanupTempPreviews()
         {
@@ -215,6 +223,387 @@ namespace Ripify.Helpers
             {
                 return null;
             }
+        }
+
+        private static string GetJsonStringSafe(JsonElement obj, string propName)
+        {
+            return obj.TryGetProperty(propName, out var p) && p.ValueKind == JsonValueKind.String
+                ? (p.GetString() ?? string.Empty)
+                : string.Empty;
+        }
+
+        private static long GetJsonInt64Safe(JsonElement obj, string propName)
+        {
+            return obj.TryGetProperty(propName, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt64(out long v)
+                ? v
+                : 0;
+        }
+
+        private static double GetJsonDoubleSafe(JsonElement obj, string propName)
+        {
+            return obj.TryGetProperty(propName, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetDouble(out double v)
+                ? v
+                : 0;
+        }
+
+        public static async Task<(List<YouTubeSearchCandidate> Results, string Error)> SearchYouTubeWithYtDlp(
+            string query,
+            int limit,
+            AppSettings settings,
+            CancellationToken ct = default)
+        {
+            var results = new List<YouTubeSearchCandidate>();
+            if (!File.Exists(YtDlpPath) || string.IsNullOrWhiteSpace(query))
+                return (results, "yt-dlp.exe missing or empty query");
+
+            int safeLimit = Math.Clamp(limit, 1, 25);
+            string safeQuery = query.Replace("\"", " ").Replace("\\", " ").Trim();
+
+            async Task<(int ExitCode, string Stdout, string Stderr)> RunSearch(bool forceFileFallback, bool bypassCookies)
+            {
+                string cookieArgs = bypassCookies
+                    ? string.Empty
+                    : CookieHelper.BuildYtDlpCookieArgs(settings, forceFileFallback);
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = YtDlpPath,
+                    Arguments = $"--flat-playlist --dump-json --ignore-errors --no-check-certificate " +
+                                $"{cookieArgs}\"ytsearch{safeLimit}:{safeQuery}\"",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                };
+
+                using var proc = Process.Start(psi);
+                if (proc == null) return (-1, string.Empty, "Could not launch yt-dlp.");
+
+                using var reg = ct.Register(() =>
+                {
+                    try { if (!proc.HasExited) proc.Kill(true); } catch { }
+                });
+
+                Task<string> outTask = proc.StandardOutput.ReadToEndAsync(ct);
+                Task<string> errTask = proc.StandardError.ReadToEndAsync(ct);
+                await proc.WaitForExitAsync(ct);
+                return (proc.ExitCode, await outTask, await errTask);
+            }
+
+            static List<YouTubeSearchCandidate> ParseYtDlpLines(string stdout)
+            {
+                var parsed = new List<YouTubeSearchCandidate>();
+                if (string.IsNullOrWhiteSpace(stdout)) return parsed;
+
+                foreach (string line in stdout.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (!line.TrimStart().StartsWith('{')) continue;
+                    try
+                    {
+                        using JsonDocument doc = JsonDocument.Parse(line);
+                        JsonElement root = doc.RootElement;
+
+                        string id = GetJsonStringSafe(root, "id");
+                        string rawUrl = GetJsonStringSafe(root, "webpage_url");
+                        if (string.IsNullOrWhiteSpace(rawUrl))
+                            rawUrl = GetJsonStringSafe(root, "url");
+
+                        string fullUrl = rawUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                            ? rawUrl
+                            : (!string.IsNullOrWhiteSpace(id) ? $"https://www.youtube.com/watch?v={id}" : string.Empty);
+
+                        if (string.IsNullOrWhiteSpace(fullUrl)) continue;
+
+                        string title = GetJsonStringSafe(root, "title");
+                        string channel = GetJsonStringSafe(root, "channel");
+                        if (string.IsNullOrWhiteSpace(channel))
+                            channel = GetJsonStringSafe(root, "uploader");
+
+                        double dSec = GetJsonDoubleSafe(root, "duration");
+                        TimeSpan? duration = dSec > 0 ? TimeSpan.FromSeconds(dSec) : null;
+
+                        string thumb = string.Empty;
+                        if (root.TryGetProperty("thumbnails", out var thArr) && thArr.ValueKind == JsonValueKind.Array)
+                        {
+                            long bestArea = -1;
+                            foreach (JsonElement th in thArr.EnumerateArray())
+                            {
+                                if (th.ValueKind != JsonValueKind.Object) continue;
+                                string u = GetJsonStringSafe(th, "url");
+                                if (string.IsNullOrWhiteSpace(u)) continue;
+                                long w = GetJsonInt64Safe(th, "width");
+                                long h = GetJsonInt64Safe(th, "height");
+                                long area = w * h;
+                                if (area >= bestArea)
+                                {
+                                    bestArea = area;
+                                    thumb = u;
+                                }
+                            }
+                        }
+
+                        if (string.IsNullOrWhiteSpace(thumb))
+                            thumb = GetJsonStringSafe(root, "thumbnail");
+                        if (string.IsNullOrWhiteSpace(thumb) && !string.IsNullOrWhiteSpace(id))
+                            thumb = $"https://i.ytimg.com/vi/{id}/hqdefault.jpg";
+
+                        parsed.Add(new YouTubeSearchCandidate(title, channel, fullUrl, thumb, duration));
+                    }
+                    catch { }
+                }
+
+                return parsed;
+            }
+
+            try
+            {
+                bool usedCookies = !string.IsNullOrEmpty(CookieHelper.BuildYtDlpCookieArgs(settings, false));
+                var res = await RunSearch(forceFileFallback: false, bypassCookies: false);
+
+                if (res.ExitCode != 0 && CookieHelper.IsBrowserSource(settings.CookieSource) && CookieHelper.IsBrowserCookieFailure(res.Stderr))
+                {
+                    res = await RunSearch(forceFileFallback: true, bypassCookies: false);
+                }
+
+                results = ParseYtDlpLines(res.Stdout);
+
+                if (results.Count == 0 && usedCookies)
+                {
+                    var noCookieRes = await RunSearch(forceFileFallback: false, bypassCookies: true);
+                    var noCookieParsed = ParseYtDlpLines(noCookieRes.Stdout);
+                    if (noCookieParsed.Count > 0)
+                        return (noCookieParsed, string.Empty);
+
+                    if (!string.IsNullOrWhiteSpace(noCookieRes.Stderr))
+                        res = noCookieRes;
+                }
+
+                string errLine = res.Stderr.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                    .LastOrDefault(l => l.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase) || l.Contains("429", StringComparison.OrdinalIgnoreCase))
+                    ?? res.Stderr.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).LastOrDefault()
+                    ?? string.Empty;
+
+                return (results, results.Count > 0 ? string.Empty : errLine);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                return (results, ex.Message);
+            }
+        }
+
+        public static async Task<(List<YouTubeSearchCandidate> Results, string Error)> SearchYouTubeViaWebHtml(
+            string query,
+            int limit,
+            AppSettings settings,
+            CancellationToken ct = default)
+        {
+            var results = new List<YouTubeSearchCandidate>();
+            if (string.IsNullOrWhiteSpace(query))
+                return (results, "Empty query");
+
+            int safeLimit = Math.Clamp(limit, 1, 25);
+            string url = $"https://www.youtube.com/results?search_query={Uri.EscapeDataString(query)}&hl=en";
+
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                string cookieHeader = CookieHelper.BuildYouTubeCookieHeader(settings);
+                if (!string.IsNullOrWhiteSpace(cookieHeader))
+                    req.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
+                else
+                    req.Headers.TryAddWithoutValidation("Cookie", "CONSENT=YES+cb;");
+
+                using var resp = await WebSearchHttp.SendAsync(req, ct);
+                if (!resp.IsSuccessStatusCode)
+                    return (results, $"YouTube web HTTP {(int)resp.StatusCode}");
+
+                string html = await resp.Content.ReadAsStringAsync(ct);
+                string? json = ExtractJsonObjectAfter(html, "var ytInitialData = ")
+                               ?? ExtractJsonObjectAfter(html, "window[\"ytInitialData\"] = ")
+                               ?? ExtractJsonObjectAfter(html, "ytInitialData = ");
+
+                if (string.IsNullOrEmpty(json))
+                    return (results, "YouTube web page did not contain search data");
+
+                using JsonDocument doc = JsonDocument.Parse(json);
+                CollectVideoRenderers(doc.RootElement, results, safeLimit);
+
+                return (results, results.Count > 0 ? string.Empty : "No videoRenderer items in YouTube web HTML");
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                return (results, ex.Message);
+            }
+        }
+
+        private static string? ExtractJsonObjectAfter(string html, string marker)
+        {
+            int idx = html.IndexOf(marker, StringComparison.Ordinal);
+            if (idx < 0) return null;
+            int start = html.IndexOf('{', idx + marker.Length);
+            if (start < 0) return null;
+
+            int depth = 0;
+            bool inString = false;
+            bool escape = false;
+
+            for (int i = start; i < html.Length; i++)
+            {
+                char c = html[i];
+                if (inString)
+                {
+                    if (escape) { escape = false; continue; }
+                    if (c == '\\') { escape = true; continue; }
+                    if (c == '"') { inString = false; }
+                    continue;
+                }
+
+                if (c == '"') { inString = true; continue; }
+                if (c == '{') { depth++; continue; }
+                if (c == '}')
+                {
+                    depth--;
+                    if (depth == 0)
+                        return html.Substring(start, i - start + 1);
+                }
+            }
+
+            return null;
+        }
+
+        private static void CollectVideoRenderers(JsonElement element, List<YouTubeSearchCandidate> results, int limit)
+        {
+            if (results.Count >= limit) return;
+
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                if (element.TryGetProperty("videoRenderer", out var vr) && vr.ValueKind == JsonValueKind.Object)
+                {
+                    var candidate = ParseVideoRenderer(vr);
+                    if (candidate != null)
+                        results.Add(candidate);
+                    return;
+                }
+
+                foreach (JsonProperty prop in element.EnumerateObject())
+                {
+                    CollectVideoRenderers(prop.Value, results, limit);
+                    if (results.Count >= limit) return;
+                }
+            }
+            else if (element.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement item in element.EnumerateArray())
+                {
+                    CollectVideoRenderers(item, results, limit);
+                    if (results.Count >= limit) return;
+                }
+            }
+        }
+
+        private static YouTubeSearchCandidate? ParseVideoRenderer(JsonElement vr)
+        {
+            string videoId = GetJsonStringSafe(vr, "videoId");
+            if (string.IsNullOrWhiteSpace(videoId)) return null;
+
+            string title = ExtractRunsOrSimpleText(vr, "title");
+            if (string.IsNullOrWhiteSpace(title)) return null;
+
+            string channel = ExtractRunsOrSimpleText(vr, "ownerText");
+            if (string.IsNullOrWhiteSpace(channel))
+                channel = ExtractRunsOrSimpleText(vr, "longBylineText");
+
+            string lenText = ExtractRunsOrSimpleText(vr, "lengthText");
+            TimeSpan? duration = ParseDurationText(lenText);
+
+            string thumb = string.Empty;
+            if (vr.TryGetProperty("thumbnail", out var thObj) && thObj.ValueKind == JsonValueKind.Object &&
+                thObj.TryGetProperty("thumbnails", out var thArr) && thArr.ValueKind == JsonValueKind.Array)
+            {
+                long bestArea = -1;
+                foreach (JsonElement th in thArr.EnumerateArray())
+                {
+                    if (th.ValueKind != JsonValueKind.Object) continue;
+                    string u = GetJsonStringSafe(th, "url");
+                    if (string.IsNullOrWhiteSpace(u)) continue;
+                    long area = GetJsonInt64Safe(th, "width") * GetJsonInt64Safe(th, "height");
+                    if (area >= bestArea)
+                    {
+                        bestArea = area;
+                        thumb = u;
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(thumb))
+                thumb = $"https://i.ytimg.com/vi/{videoId}/hqdefault.jpg";
+
+            return new YouTubeSearchCandidate(
+                title,
+                channel,
+                $"https://www.youtube.com/watch?v={videoId}",
+                thumb,
+                duration);
+        }
+
+        private static string ExtractRunsOrSimpleText(JsonElement obj, string propName)
+        {
+            if (!obj.TryGetProperty(propName, out var p) || p.ValueKind != JsonValueKind.Object)
+                return string.Empty;
+
+            string simple = GetJsonStringSafe(p, "simpleText");
+            if (!string.IsNullOrWhiteSpace(simple)) return simple;
+
+            if (p.TryGetProperty("runs", out var runs) && runs.ValueKind == JsonValueKind.Array)
+            {
+                var sb = new StringBuilder();
+                foreach (JsonElement r in runs.EnumerateArray())
+                {
+                    if (r.ValueKind == JsonValueKind.Object)
+                        sb.Append(GetJsonStringSafe(r, "text"));
+                }
+                return sb.ToString().Trim();
+            }
+
+            return string.Empty;
+        }
+
+        private static TimeSpan? ParseDurationText(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            string[] parts = text.Trim().Split(':');
+            if (parts.Length == 2 &&
+                int.TryParse(parts[0], out int m) &&
+                int.TryParse(parts[1], out int s))
+                return new TimeSpan(0, m, s);
+
+            if (parts.Length == 3 &&
+                int.TryParse(parts[0], out int h) &&
+                int.TryParse(parts[1], out int m3) &&
+                int.TryParse(parts[2], out int s3))
+                return new TimeSpan(h, m3, s3);
+
+            return null;
+        }
+
+        private static HttpClient CreateSearchHttpClient()
+        {
+            var handler = new HttpClientHandler
+            {
+                AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate
+            };
+            var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+            client.DefaultRequestHeaders.AcceptLanguage.ParseAdd("en-US,en;q=0.9");
+            return client;
         }
 
         public static async Task<WaveformLoadResult> DownloadAndDecodePreview(
