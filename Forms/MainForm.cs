@@ -93,7 +93,7 @@ namespace Ripify
 
             Text = $"Ripify v{versionString}";
             tabQueue.Selected = true;
-
+            ripWindow.VersionText = versionString;
             string ytdlpExePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "yt-dlp.exe");
             string qjscExePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "qjs.exe");
 
@@ -1033,12 +1033,16 @@ namespace Ripify
             form.UpdateStatusText("Fetching Spotify metadata...");
 
             var (type, id) = ExtractPlaylistId(url);
-            if (type == "track" && !string.IsNullOrEmpty(id))
+            if ((type == "track" || type == "artist") && !string.IsNullOrEmpty(id))
             {
-                SafeUi(() => progressLbl.Text = "Executing scraper for single track...");
-                int singleCount = await SpotifyScraper(type, id, form);
-                if (singleCount == 0)
-                    throw new Exception("Failed to scrape single track details.");
+                SafeUi(() => progressLbl.Text = type == "artist"
+                    ? "Scanning artist discography..."
+                    : "Executing scraper for single track...");
+                int scrapedCount = await SpotifyScraper(type, id, form);
+                if (scrapedCount == 0)
+                    throw new Exception(type == "artist"
+                        ? "Failed to scrape artist tracks from Spotify."
+                        : "Failed to scrape single track details.");
                 return;
             }
 
@@ -1159,64 +1163,177 @@ namespace Ripify
             };
             this.Controls.Add(webView);
 
-            try
+            static async Task NavigateAndWaitAsync(Microsoft.Web.WebView2.WinForms.WebView2 wv, string targetUrl, int settleMs = 3000)
             {
-                await webView.EnsureCoreWebView2Async(null);
-                string url = $"https://open.spotify.com/{type}/{id}";
-
                 var navTcs = new TaskCompletionSource<bool>();
                 EventHandler<Microsoft.Web.WebView2.Core.CoreWebView2NavigationCompletedEventArgs>? navHandler = null;
                 navHandler = (_, _) =>
                 {
-                    webView.CoreWebView2.NavigationCompleted -= navHandler;
+                    wv.CoreWebView2.NavigationCompleted -= navHandler;
                     navTcs.TrySetResult(true);
                 };
-                webView.CoreWebView2.NavigationCompleted += navHandler;
-
-                SafeUi(() => progressLbl.Text = "Loading Spotify page...");
-                form.UpdateStatusText("Loading Spotify page...");
-                webView.CoreWebView2.Navigate(url);
+                wv.CoreWebView2.NavigationCompleted += navHandler;
+                wv.CoreWebView2.Navigate(targetUrl);
                 await navTcs.Task;
+                await Task.Delay(settleMs);
+            }
 
-                await Task.Delay(3500);
-
+            static async Task<JsonDocument> RunScriptUntilDoneAsync(
+                Microsoft.Web.WebView2.WinForms.WebView2 wv,
+                string script,
+                Action<JsonElement>? onProgress = null)
+            {
                 var msgChannel = Channel.CreateUnbounded<string>();
                 void OnWebMessage(object? s, Microsoft.Web.WebView2.Core.CoreWebView2WebMessageReceivedEventArgs args)
                 {
                     try { msgChannel.Writer.TryWrite(args.TryGetWebMessageAsString()); } catch { }
                 }
-                webView.CoreWebView2.WebMessageReceived += OnWebMessage;
 
-                SafeUi(() => progressLbl.Text = "Scraping tracks...");
-                form.UpdateStatusText("Scanning Spotify track list...");
-                form.UpdateEstimatedTimeText("Calculating...");
+                wv.CoreWebView2.WebMessageReceived += OnWebMessage;
+                try
+                {
+                    await wv.CoreWebView2.ExecuteScriptAsync(script);
 
-                string js = @"
-            (async function() {
-                try {
-                    var tracksMap = new Map();
-                    var consecutiveNoScroll = 0;
-                    var lastScrollTop = -1;
-                    var pageType = '" + type + @"';
+                    while (await msgChannel.Reader.WaitToReadAsync())
+                    {
+                        while (msgChannel.Reader.TryRead(out string? msg))
+                        {
+                            JsonDocument doc = JsonDocument.Parse(msg);
+                            string msgType = doc.RootElement.TryGetProperty("type", out var mt) ? mt.GetString() ?? "" : "";
 
-                    var banners = document.querySelectorAll('#onetrust-banner-sdk, .NavBarFooter');
-                    banners.forEach(function(b) { b.remove(); });
+                            if (msgType == "progress")
+                            {
+                                onProgress?.Invoke(doc.RootElement);
+                                doc.Dispose();
+                            }
+                            else if (msgType == "done")
+                            {
+                                return doc;
+                            }
+                            else
+                            {
+                                doc.Dispose();
+                            }
+                        }
+                    }
 
-                    var headerTitleEl = document.querySelector('[data-testid=""entityTitle""] h1') || document.querySelector('main h1') || document.querySelector('h1');
-                    var collectionTitle = headerTitleEl ? headerTitleEl.textContent.trim() : '';
-                    var pageAlbum = (pageType === 'album') ? collectionTitle : '';
+                    throw new Exception("Scraper channel closed before completion.");
+                }
+                finally
+                {
+                    wv.CoreWebView2.WebMessageReceived -= OnWebMessage;
+                }
+            }
 
-                    var headerImg = document.querySelector('[data-testid=""cover-art""] img, [data-testid=""entity-image""] img, main img[src*=""i.scdn.co/image/""]');
-                    var pageCover = headerImg ? headerImg.src : '';
+            static string BuildTracklistScraperJs(string pageType, string fallbackArtist, string fallbackCover = "")
+            {
+                string escapedFallbackArtist = JsonSerializer.Serialize(fallbackArtist ?? string.Empty);
+                string escapedFallbackCover = JsonSerializer.Serialize(fallbackCover ?? string.Empty);
 
-                    var totalExpected = 0;
+                return @"
+        (async function() {
+            try {
+                var tracksMap = new Map();
+                var consecutiveNoScroll = 0;
+                var maxScrollTop = -1;
+                var iterations = 0;
+                var maxIterations = 250;
+                var pageType = '" + pageType + @"';
+                var fallbackArtist = " + escapedFallbackArtist + @";
+                var fallbackCover = " + escapedFallbackCover + @";
+
+                function extractImgUrl(el) {
+                    if (!el) return '';
+                    var u = el.currentSrc || el.getAttribute('src') || el.src || '';
+                    if (!u) {
+                        var ss = el.getAttribute('srcset') || '';
+                        if (ss) {
+                            var parts = ss.split(',').map(function(s) { return s.trim().split(/\s+/)[0]; }).filter(Boolean);
+                            if (parts.length > 0) u = parts[parts.length - 1];
+                        }
+                    }
+                    return (u && u.indexOf('http') === 0) ? u : '';
+                }
+
+                function resolvePageCover() {
+    var og = document.querySelector('meta[property=""og:image""], meta[name=""twitter:image""]');
+    if (og) {
+        var ogUrl = (og.getAttribute('content') || '').trim();
+        if (ogUrl.indexOf('scdn.co/image/') !== -1 || ogUrl.indexOf('spotifycdn.com/image/') !== -1) {
+            return ogUrl;
+        }
+    }
+
+    var selectors = pageType === 'album'
+        ? [
+            'img[data-testid=""entity-image""]',
+            '[data-testid=""cover-art""] img',
+            '[data-testid=""entity-image""] img',
+            'main img[src*=""ab67616d""]',
+            'main img[srcset*=""ab67616d""]',
+            'main section img[src*=""scdn.co/image/""]',
+            'main section img[src*=""spotifycdn.com/image/""]'
+        ]
+        : [
+            'img[data-testid=""entity-image""]',
+            '[data-testid=""cover-art""] img',
+            '[data-testid=""entity-image""] img',
+            'main img[src*=""scdn.co/image/""]',
+            'main img[srcset*=""scdn.co/image/""]',
+            'main img[src*=""spotifycdn.com/image/""]'
+        ];
+
+    for (var i = 0; i < selectors.length; i++) {
+        var img = document.querySelector(selectors[i]);
+        var url = extractImgUrl(img);
+        if (url) return url;
+    }
+
+    return fallbackCover || '';
+}
+
+                var banners = document.querySelectorAll('#onetrust-banner-sdk, .NavBarFooter');
+                banners.forEach(function(b) { b.remove(); });
+
+                if (pageType === 'artist') {
+                    var buttons = Array.from(document.querySelectorAll('main button'));
+                    var seeMore = buttons.find(function(b) {
+                        var txt = (b.textContent || '').trim().toLowerCase();
+                        return txt === 'see more' || txt === 'show more';
+                    });
+                    if (seeMore) {
+                        seeMore.click();
+                        await new Promise(r => setTimeout(r, 800));
+                    }
+                }
+
+                var headerTitleEl = document.querySelector('[data-testid=""entityTitle""] h1') || document.querySelector('main h1') || document.querySelector('h1');
+                var collectionTitle = headerTitleEl ? headerTitleEl.textContent.trim() : '';
+                var pageAlbum = (pageType === 'album') ? collectionTitle : '';
+                var pageArtist = fallbackArtist;
+                if (!pageArtist) {
+                    if (pageType === 'artist') {
+                        pageArtist = collectionTitle;
+                    } else if (pageType === 'album') {
+                        var albumArtists = [];
+                        document.querySelectorAll('main a[data-testid=""creator-link""], main a[href^=""/artist/""]').forEach(function(a) {
+                            if (!a.closest('div[data-testid=""tracklist-row""]')) {
+                                var nm = a.textContent ? a.textContent.trim() : '';
+                                if (nm && albumArtists.indexOf(nm) === -1) albumArtists.push(nm);
+                            }
+                        });
+                        pageArtist = albumArtists.join(', ');
+                    }
+                }
+
+                var pageCover = resolvePageCover();
+
+                var totalExpected = 0;
+                if (pageType === 'playlist' || pageType === 'album') {
                     var grid = document.querySelector('[role=""grid""][aria-rowcount]');
                     if (grid) {
                         var rc = parseInt(grid.getAttribute('aria-rowcount'), 10);
                         if (!isNaN(rc) && rc > 1) totalExpected = rc - 1;
-                    }
-                    if (totalExpected <= 0 && pageType === 'track') {
-                        totalExpected = 1;
                     }
                     if (totalExpected <= 0) {
                         var headerText = (document.querySelector('main') || document.body).innerText || '';
@@ -1226,157 +1343,459 @@ namespace Ripify
                             if (!isNaN(parsed) && parsed > 0) totalExpected = parsed;
                         }
                     }
+                } else if (pageType === 'track') {
+                    totalExpected = 1;
+                }
 
-                    var scrollNode = document.querySelector('.main-view-container__scroll-node [data-overlayscrollbars-viewport]');
+                var scrollNode = document.querySelector('.main-view-container__scroll-node [data-overlayscrollbars-viewport]')
+                              || document.querySelector('[data-overlayscrollbars-viewport]');
 
-                    if (!scrollNode && pageType !== 'track') {
-                        window.chrome.webview.postMessage(JSON.stringify({ type: 'done', success: false, error: 'Could not find the main playlist scroll container.' }));
-                        return;
-                    }
+                if (!scrollNode && pageType !== 'track') {
+                    window.chrome.webview.postMessage(JSON.stringify({ type: 'done', success: false, error: 'Could not find the main scroll container.' }));
+                    return;
+                }
 
-                    function harvestVisibleRows() {
-                        var rows = document.querySelectorAll('div[data-testid=""tracklist-row""]');
-                        rows.forEach(function(row) {
-                            var titleEl = row.querySelector('a[data-testid=""internal-track-link""], div[dir=""auto""]');
-                            var artistEls = row.querySelectorAll('a[href^=""/artist/""]');
-                            var albumEl = row.querySelector('a[href^=""/album/""]');
-                            var imgEl = row.querySelector('img[src*=""i.scdn.co/image/""], img');
+                function harvestVisibleRows() {
+                    if (!pageCover) pageCover = resolvePageCover();
+                    var rows = document.querySelectorAll('div[data-testid=""tracklist-row""]');
+                    rows.forEach(function(row) {
+                        var titleEl = row.querySelector('a[data-testid=""internal-track-link""], div[dir=""auto""]');
+                        var artistEls = row.querySelectorAll('a[href^=""/artist/""]');
+                        var albumEl = row.querySelector('a[href^=""/album/""]');
+                        var imgEl = row.querySelector('img[src*=""i.scdn.co/image/""], img[srcset*=""i.scdn.co/image/""]');
 
-                            if (titleEl) {
-                                var title = titleEl.textContent ? titleEl.textContent.trim() : '';
-                                var artist = '';
-                                if (artistEls.length > 0) {
-                                    var artists = [];
-                                    artistEls.forEach(function(a) {
-                                        var name = a.textContent ? a.textContent.trim() : '';
-                                        if (name && artists.indexOf(name) === -1) artists.push(name);
-                                    });
-                                    artist = artists.join(', ');
+                        if (titleEl) {
+                            var title = titleEl.textContent ? titleEl.textContent.trim() : '';
+                            var artist = '';
+                            if (artistEls.length > 0) {
+                                var artists = [];
+                                artistEls.forEach(function(a) {
+                                    var name = a.textContent ? a.textContent.trim() : '';
+                                    if (name && artists.indexOf(name) === -1) artists.push(name);
+                                });
+                                artist = artists.join(', ');
+                            }
+                            if (!artist) artist = pageArtist;
+
+                            var album = albumEl && albumEl.textContent ? albumEl.textContent.trim() : pageAlbum;
+                            var coverUrl = extractImgUrl(imgEl) || pageCover;
+
+                            if (title !== '') {
+                                var key = ((artist || 'Unknown') + ' - ' + title).toLowerCase();
+                                if (!tracksMap.has(key)) {
+                                    tracksMap.set(key, { title: title, artist: artist, album: album, coverUrl: coverUrl });
                                 }
-                                var album = albumEl && albumEl.textContent ? albumEl.textContent.trim() : pageAlbum;
-                                var coverUrl = (imgEl && imgEl.src) ? imgEl.src : pageCover;
+                            }
+                        }
+                    });
+                }
 
-                                if (title !== '') {
-                                    var key = (artist || 'Unknown') + ' - ' + title;
-                                    if (!tracksMap.has(key)) {
-                                        tracksMap.set(key, { title: title, artist: artist, album: album, coverUrl: coverUrl });
+                if (scrollNode) {
+                    scrollNode.scrollTop = 0;
+                    await new Promise(r => setTimeout(r, 600));
+                    maxScrollTop = scrollNode.scrollTop;
+
+                    while (consecutiveNoScroll < 4 && iterations < maxIterations) {
+                        iterations++;
+                        harvestVisibleRows();
+
+                        var maxScroll = Math.max(1, scrollNode.scrollHeight - scrollNode.clientHeight);
+                        var scrollRatio = Math.min(1, Math.max(0, scrollNode.scrollTop / maxScroll));
+
+                        window.chrome.webview.postMessage(JSON.stringify({
+                            type: 'progress',
+                            count: tracksMap.size,
+                            total: totalExpected,
+                            scrollRatio: scrollRatio
+                        }));
+
+                        if (totalExpected > 0 && tracksMap.size >= totalExpected) {
+                            break;
+                        }
+
+                        var beforeCount = tracksMap.size;
+                        scrollNode.scrollBy({ top: 1400, behavior: 'auto' });
+                        await new Promise(r => setTimeout(r, 550));
+                        harvestVisibleRows();
+
+                        if (scrollNode.scrollTop > maxScrollTop + 5) {
+                            maxScrollTop = scrollNode.scrollTop;
+                            consecutiveNoScroll = 0;
+                        } else {
+                            consecutiveNoScroll++;
+                            if (pageType !== 'artist') {
+                                var currentRows = document.querySelectorAll('div[data-testid=""tracklist-row""]');
+                                if (currentRows.length > 0) {
+                                    var lastRow = currentRows[currentRows.length - 1];
+                                    var rowRect = lastRow.getBoundingClientRect();
+                                    var scrollRect = scrollNode.getBoundingClientRect();
+                                    if (rowRect.bottom > scrollRect.bottom) {
+                                        lastRow.scrollIntoView({ behavior: 'auto', block: 'end' });
+                                        await new Promise(r => setTimeout(r, 250));
                                     }
                                 }
                             }
-                        });
-                    }
-
-                    if (scrollNode) {
-                        scrollNode.scrollTop = 0;
-                        await new Promise(r => setTimeout(r, 800));
-
-                        while (consecutiveNoScroll < 6) {
-                            harvestVisibleRows();
-
-                            var maxScroll = Math.max(1, scrollNode.scrollHeight - scrollNode.clientHeight);
-                            var scrollRatio = Math.min(1, Math.max(0, scrollNode.scrollTop / maxScroll));
-
-                            window.chrome.webview.postMessage(JSON.stringify({
-                                type: 'progress',
-                                count: tracksMap.size,
-                                total: totalExpected,
-                                scrollRatio: scrollRatio
-                            }));
-
-                            if (totalExpected > 0 && tracksMap.size >= totalExpected) {
-                                break;
-                            }
-
-                            scrollNode.scrollBy({ top: 1400, behavior: 'auto' });
-                            await new Promise(r => setTimeout(r, 650));
-
-                            if (Math.abs(scrollNode.scrollTop - lastScrollTop) < 5) {
-                                consecutiveNoScroll++;
-                                var currentRows = document.querySelectorAll('div[data-testid=""tracklist-row""]');
-                                if (currentRows.length > 0) {
-                                    currentRows[currentRows.length - 1].scrollIntoView({ behavior: 'auto', block: 'end' });
-                                }
-                                await new Promise(r => setTimeout(r, 250));
-                            } else {
+                            if (tracksMap.size > beforeCount) {
                                 consecutiveNoScroll = 0;
-                                lastScrollTop = scrollNode.scrollTop;
+                            }
+                        }
+                    }
+
+                    harvestVisibleRows();
+                }
+
+                if (!pageCover) pageCover = resolvePageCover();
+                if (pageCover) {
+                    tracksMap.forEach(function(v) {
+                        if (!v.coverUrl) v.coverUrl = pageCover;
+                    });
+                }
+
+                if (tracksMap.size === 0 && pageType === 'track' && headerTitleEl) {
+                    var singleTitle = headerTitleEl.textContent ? headerTitleEl.textContent.trim() : '';
+                    var singleArtists = [];
+                    document.querySelectorAll('main a[href^=""/artist/""]').forEach(function(a) {
+                        var name = a.textContent ? a.textContent.trim() : '';
+                        if (name && singleArtists.indexOf(name) === -1) singleArtists.push(name);
+                    });
+                    var singleAlbumEl = document.querySelector('main a[href^=""/album/""]');
+                    var singleAlbum = singleAlbumEl && singleAlbumEl.textContent ? singleAlbumEl.textContent.trim() : '';
+                    if (singleTitle) {
+                        tracksMap.set('single', {
+                            title: singleTitle,
+                            artist: singleArtists.join(', '),
+                            album: singleAlbum,
+                            coverUrl: pageCover
+                        });
+                    }
+                }
+
+                window.chrome.webview.postMessage(JSON.stringify({
+                    type: 'done',
+                    success: true,
+                    pageCover: pageCover,
+                    collectionName: (pageType === 'playlist' || pageType === 'album' || pageType === 'artist') ? collectionTitle : '',
+                    data: Array.from(tracksMap.values())
+                }));
+            } catch (err) {
+                window.chrome.webview.postMessage(JSON.stringify({ type: 'done', success: false, error: err.message }));
+            }
+        })();
+    ";
+            }
+
+            try
+            {
+                await webView.EnsureCoreWebView2Async(null);
+                Stopwatch scrapeSw = Stopwatch.StartNew();
+
+                if (type == "artist")
+                {
+                    SafeUi(() => progressLbl.Text = "Loading artist discography...");
+                    form.UpdateStatusText("Loading artist discography...");
+                    await NavigateAndWaitAsync(webView, $"https://open.spotify.com/artist/{id}/discography/all", 3500);
+
+                    string discographyJs = @"
+                (async function() {
+                    try {
+                        var albumIds = [];
+                        var albumCovers = {};
+                        var seen = new Set();
+                        var tracksMap = new Map();
+                        var banners = document.querySelectorAll('#onetrust-banner-sdk, .NavBarFooter');
+                        banners.forEach(function(b) { b.remove(); });
+
+                        var headerTitleEl = document.querySelector('[data-testid=""entityTitle""] h1') || document.querySelector('main h1') || document.querySelector('h1');
+                        var artistName = headerTitleEl ? headerTitleEl.textContent.trim() : '';
+                        
+                        var scrollNode = document.querySelector('.main-view-container__scroll-node [data-overlayscrollbars-viewport]')
+                                      || document.querySelector('[data-overlayscrollbars-viewport]');
+
+                        function extractDiscImg(img) {
+    if (!img) return '';
+    var u = img.currentSrc || img.getAttribute('src') || img.src || '';
+    if (!u && img.srcset) {
+        var pts = img.srcset.split(',').map(function(s) { return s.trim().split(/\s+/)[0]; }).filter(Boolean);
+        if (pts.length > 0) u = pts[pts.length - 1];
+    }
+    return (u && u.indexOf('http') === 0) ? u : '';
+}
+
+function findCardCover(anchor) {
+    var node = anchor.parentElement;
+    for (var depth = 0; depth < 6 && node && node.tagName !== 'MAIN' && node !== document.body; depth++) {
+        var imgs = node.querySelectorAll('img[src*=""scdn.co/image/""], img[srcset*=""scdn.co/image/""], img[src*=""spotifycdn.com/image/""]');
+        if (imgs.length === 1) {
+            var u = extractDiscImg(imgs[0]);
+            if (u) return u;
+        }
+        node = node.parentElement;
+    }
+    return '';
+}
+
+function harvest() {
+    document.querySelectorAll('main a[href*=""/album/""]').forEach(function(a) {
+        var href = a.getAttribute('href') || '';
+        var m = href.match(/\/album\/([A-Za-z0-9]+)/);
+        if (!m) return;
+        var aid = m[1];
+        if (!seen.has(aid)) {
+            seen.add(aid);
+            albumIds.push(aid);
+        }
+        if (!albumCovers[aid]) {
+            var foundCover = findCardCover(a);
+            if (foundCover) albumCovers[aid] = foundCover;
+        }
+    });
+
+    document.querySelectorAll('div[data-testid=""tracklist-row""]').forEach(function(row) {
+        var titleEl = row.querySelector('a[data-testid=""internal-track-link""], div[dir=""auto""]');
+        if (!titleEl) return;
+        var title = (titleEl.textContent || '').trim();
+        if (!title) return;
+
+        var artists = [];
+        row.querySelectorAll('a[href^=""/artist/""]').forEach(function(a) {
+            var nm = (a.textContent || '').trim();
+            if (nm && artists.indexOf(nm) === -1) artists.push(nm);
+        });
+        var artist = artists.length > 0 ? artists.join(', ') : artistName;
+        var imgEl = row.querySelector('img[src*=""scdn.co/image/""], img[src*=""spotifycdn.com/image/""], img');
+        var coverUrl = extractDiscImg(imgEl);
+        var key = ((artist || 'Unknown') + ' - ' + title).toLowerCase();
+        if (!tracksMap.has(key)) {
+            tracksMap.set(key, { title: title, artist: artist, album: '', coverUrl: coverUrl });
+        }
+    });
+}
+
+                        if (scrollNode) {
+                            scrollNode.scrollTop = 0;
+                            await new Promise(r => setTimeout(r, 500));
+                            var maxScrollTop = scrollNode.scrollTop;
+                            var stagnant = 0;
+                            var iters = 0;
+
+                            while (stagnant < 4 && iters < 120) {
+                                iters++;
+                                harvest();
+                                scrollNode.scrollBy({ top: 1400, behavior: 'auto' });
+                                await new Promise(r => setTimeout(r, 500));
+                                harvest();
+
+                                if (scrollNode.scrollTop > maxScrollTop + 5) {
+                                    maxScrollTop = scrollNode.scrollTop;
+                                    stagnant = 0;
+                                } else {
+                                    stagnant++;
+                                }
+                            }
+                            harvest();
+                        } else {
+                            harvest();
+                        }
+
+                        window.chrome.webview.postMessage(JSON.stringify({
+                            type: 'done',
+                            success: true,
+                            artistName: artistName,
+                            albumCovers: albumCovers,
+                            albumIds: albumIds,
+                            inlineTracks: Array.from(tracksMap.values())
+                        }));
+                    } catch (err) {
+                        window.chrome.webview.postMessage(JSON.stringify({ type: 'done', success: false, error: err.message }));
+                    }
+                })();
+            ";
+
+                    string artistName = string.Empty;
+                    var albumIds = new List<string>();
+                    var albumCovers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    var inlineTracks = new List<TrackInfo>();
+
+                    using (JsonDocument discoDoc = await RunScriptUntilDoneAsync(webView, discographyJs))
+                    {
+                        if (discoDoc.RootElement.TryGetProperty("success", out var ok) && ok.GetBoolean())
+                        {
+                            artistName = discoDoc.RootElement.TryGetProperty("artistName", out var an) ? an.GetString() ?? "" : "";
+                            if (!string.IsNullOrWhiteSpace(artistName))
+                                _currentCollectionName = artistName;
+
+                            if (discoDoc.RootElement.TryGetProperty("albumIds", out var aArr) && aArr.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var el in aArr.EnumerateArray())
+                                {
+                                    string? aid = el.GetString();
+                                    if (!string.IsNullOrWhiteSpace(aid)) albumIds.Add(aid);
+                                }
+                            }
+
+                            if (discoDoc.RootElement.TryGetProperty("albumCovers", out var covObj) && covObj.ValueKind == JsonValueKind.Object)
+                            {
+                                foreach (var prop in covObj.EnumerateObject())
+                                {
+                                    string? urlVal = prop.Value.GetString();
+                                    if (!string.IsNullOrWhiteSpace(urlVal))
+                                        albumCovers[prop.Name] = urlVal;
+                                }
+                            }
+
+                            if (discoDoc.RootElement.TryGetProperty("inlineTracks", out var tArr) && tArr.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var el in tArr.EnumerateArray())
+                                {
+                                    string tTitle = el.TryGetProperty("title", out var tp) ? tp.GetString() ?? "" : "";
+                                    string tArtist = el.TryGetProperty("artist", out var ap) ? ap.GetString() ?? "" : "";
+                                    string tCover = el.TryGetProperty("coverUrl", out var cp) ? cp.GetString() ?? "" : "";
+                                    if (!string.IsNullOrWhiteSpace(tTitle))
+                                    {
+                                        inlineTracks.Add(new TrackInfo
+                                        {
+                                            Title = tTitle.Trim(),
+                                            Artist = string.IsNullOrWhiteSpace(tArtist) ? artistName : tArtist.Trim(),
+                                            CoverUrl = MetadataHelper.UpgradeCoverArtUrl(tCover)
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    var seenTrackKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                    if (albumIds.Count > 0)
+                    {
+                        for (int i = 0; i < albumIds.Count; i++)
+                        {
+                            string albumId = albumIds[i];
+
+                            string statusMsg = $"Scanning release {i + 1}/{albumIds.Count} ({count} tracks found)...";
+                            SafeUi(() => progressLbl.Text = statusMsg);
+                            form.UpdateStatusText(statusMsg);
+                            UpdateFetchStatus(form, i, albumIds.Count, scrapeSw.Elapsed);
+
+                            await NavigateAndWaitAsync(webView, $"https://open.spotify.com/album/{albumId}", 2400);
+
+                            string fallbackCover = albumCovers.TryGetValue(albumId, out string? mappedCover) ? mappedCover : string.Empty;
+                            using JsonDocument albumDoc = await RunScriptUntilDoneAsync(webView, BuildTracklistScraperJs("album", artistName, fallbackCover));
+                            if (!albumDoc.RootElement.TryGetProperty("success", out var aOk) || !aOk.GetBoolean())
+                                continue;
+
+                            string albumPageCover = albumDoc.RootElement.TryGetProperty("pageCover", out var pc) ? pc.GetString() ?? "" : "";
+                            if (string.IsNullOrWhiteSpace(albumPageCover))
+                                albumPageCover = fallbackCover;
+                            if (string.IsNullOrWhiteSpace(albumPageCover))
+                                albumPageCover = await MetadataHelper.FetchSpotifyOEmbedCoverAsync("album", albumId);
+
+                            var tracksArray = albumDoc.RootElement.GetProperty("data");
+                            Invoke(() => trackList.BeginUpdate());
+                            try
+                            {
+                                foreach (JsonElement element in tracksArray.EnumerateArray())
+                                {
+                                    string tTitle = element.TryGetProperty("title", out var tp) ? tp.GetString() ?? "" : "";
+                                    string tArtist = element.TryGetProperty("artist", out var ap) ? ap.GetString() ?? "" : "";
+                                    string tAlbum = element.TryGetProperty("album", out var alp) ? alp.GetString() ?? "" : "";
+                                    string tCover = element.TryGetProperty("coverUrl", out var cp) ? cp.GetString() ?? "" : "";
+                                    if (string.IsNullOrWhiteSpace(tCover)) tCover = albumPageCover;
+
+                                    if (string.IsNullOrWhiteSpace(tTitle)) continue;
+                                    if (string.IsNullOrWhiteSpace(tArtist)) tArtist = artistName;
+
+                                    string dedupeKey = $"{tArtist.Trim()}|{tTitle.Trim()}";
+                                    if (!seenTrackKeys.Add(dedupeKey)) continue;
+
+                                    count++;
+                                    var track = new TrackInfo
+                                    {
+                                        Title = tTitle.Trim(),
+                                        Artist = tArtist.Trim(),
+                                        Album = tAlbum.Trim(),
+                                        CoverUrl = MetadataHelper.UpgradeCoverArtUrl(tCover),
+                                        TrackNumber = count
+                                    };
+
+                                    trackQueries.Add(track);
+                                    Invoke(() => trackList.Items.Add(track));
+                                }
+                            }
+                            finally
+                            {
+                                Invoke(() => trackList.EndUpdate());
                             }
                         }
 
-                        harvestVisibleRows();
-                    }
-
-                    if (tracksMap.size === 0 && pageType === 'track' && headerTitleEl) {
-                        var singleTitle = headerTitleEl.textContent ? headerTitleEl.textContent.trim() : '';
-                        var singleArtists = [];
-                        document.querySelectorAll('main a[href^=""/artist/""]').forEach(function(a) {
-                            var name = a.textContent ? a.textContent.trim() : '';
-                            if (name && singleArtists.indexOf(name) === -1) singleArtists.push(name);
-                        });
-                        var singleAlbumEl = document.querySelector('main a[href^=""/album/""]');
-                        var singleAlbum = singleAlbumEl && singleAlbumEl.textContent ? singleAlbumEl.textContent.trim() : '';
-                        if (singleTitle) {
-                            tracksMap.set('single', {
-                                title: singleTitle,
-                                artist: singleArtists.join(', '),
-                                album: singleAlbum,
-                                coverUrl: pageCover
-                            });
+                        if (count > 0)
+                        {
+                            UpdateQueueUi();
+                            return count;
                         }
                     }
-
-                    window.chrome.webview.postMessage(JSON.stringify({
-                        type: 'done',
-                        success: true,
-                        collectionName: (pageType === 'playlist' || pageType === 'album') ? collectionTitle : '',
-                        data: Array.from(tracksMap.values())
-                    }));
-                } catch (err) {
-                    window.chrome.webview.postMessage(JSON.stringify({ type: 'done', success: false, error: err.message }));
-                }
-            })();
-        ";
-
-                Stopwatch scrapeSw = Stopwatch.StartNew();
-                await webView.CoreWebView2.ExecuteScriptAsync(js);
-
-                string? finalResult = null;
-                while (await msgChannel.Reader.WaitToReadAsync())
-                {
-                    while (msgChannel.Reader.TryRead(out string? msg))
+                    else if (inlineTracks.Count > 0)
                     {
-                        using JsonDocument doc = JsonDocument.Parse(msg);
-                        string msgType = doc.RootElement.GetProperty("type").GetString() ?? "";
-
-                        if (msgType == "progress")
+                        string artistFallbackCover = inlineTracks.Any(t => string.IsNullOrWhiteSpace(t.CoverUrl)) ? await MetadataHelper.FetchSpotifyOEmbedCoverAsync("artist", id) : string.Empty;
+                        Invoke(() => trackList.BeginUpdate());
+                        try
                         {
-                            int currentScraped = doc.RootElement.GetProperty("count").GetInt32();
-                            int totalExpected = doc.RootElement.TryGetProperty("total", out var tp) ? tp.GetInt32() : 0;
-                            double scrollRatio = doc.RootElement.TryGetProperty("scrollRatio", out var sr) ? sr.GetDouble() : 0.0;
+                            foreach (var track in inlineTracks)
+                            {
+                                if (string.IsNullOrWhiteSpace(track.CoverUrl))
+                                    track.CoverUrl = artistFallbackCover;
 
-                            string labelText = totalExpected > 0
-                                ? $"Scanning Spotify ({currentScraped}/{totalExpected} tracks)..."
-                                : $"Scanning Spotify ({currentScraped} tracks found)...";
-
-                            SafeUi(() => progressLbl.Text = labelText);
-                            form.UpdateStatusText(labelText);
-                            UpdateFetchStatus(form, currentScraped, totalExpected, scrapeSw.Elapsed, scrollRatio);
+                                string dedupeKey = $"{track.Artist}|{track.Title}";
+                                if (!seenTrackKeys.Add(dedupeKey)) continue;
+                                count++;
+                                track.TrackNumber = count;
+                                trackQueries.Add(track);
+                                Invoke(() => trackList.Items.Add(track));
+                            }
                         }
-                        else if (msgType == "done")
+                        finally
                         {
-                            finalResult = msg;
-                            break;
+                            Invoke(() => trackList.EndUpdate());
                         }
+
+                        UpdateQueueUi();
+                        return count;
                     }
-
-                    if (finalResult != null) break;
                 }
 
-                webView.CoreWebView2.WebMessageReceived -= OnWebMessage;
+                string url = $"https://open.spotify.com/{type}/{id}";
+                SafeUi(() => progressLbl.Text = "Loading Spotify page...");
+                form.UpdateStatusText("Loading Spotify page...");
+                await NavigateAndWaitAsync(webView, url, 3500);
 
-                using JsonDocument finalDoc = JsonDocument.Parse(finalResult!);
+                SafeUi(() => progressLbl.Text = "Scraping tracks...");
+                form.UpdateStatusText("Scanning Spotify track list...");
+                form.UpdateEstimatedTimeText("Calculating...");
+
+                using JsonDocument finalDoc = await RunScriptUntilDoneAsync(
+                    webView,
+                    BuildTracklistScraperJs(type, string.Empty),
+                    root =>
+                    {
+                        int currentScraped = root.GetProperty("count").GetInt32();
+                        int totalExpected = root.TryGetProperty("total", out var tp) ? tp.GetInt32() : 0;
+                        double scrollRatio = root.TryGetProperty("scrollRatio", out var sr) ? sr.GetDouble() : 0.0;
+
+                        string labelText = totalExpected > 0
+                            ? $"Scanning Spotify ({currentScraped}/{totalExpected} tracks)..."
+                            : $"Scanning Spotify ({currentScraped} tracks found)...";
+
+                        SafeUi(() => progressLbl.Text = labelText);
+                        form.UpdateStatusText(labelText);
+                        UpdateFetchStatus(form, currentScraped, totalExpected, scrapeSw.Elapsed, scrollRatio);
+                    });
+
                 if (finalDoc.RootElement.GetProperty("success").GetBoolean())
                 {
+                    string fallbackEntityCover = finalDoc.RootElement.TryGetProperty("pageCover", out var fpc) ? fpc.GetString() ?? "" : "";
+                    if (string.IsNullOrWhiteSpace(fallbackEntityCover))
+                        fallbackEntityCover = await MetadataHelper.FetchSpotifyOEmbedCoverAsync(type, id);
+
                     if (finalDoc.RootElement.TryGetProperty("collectionName", out var colProp) && colProp.ValueKind == JsonValueKind.String)
                         _currentCollectionName = colProp.GetString() ?? string.Empty;
 
@@ -1389,6 +1808,7 @@ namespace Ripify
                         string tArtist = element.TryGetProperty("artist", out var ap) ? ap.GetString() ?? "" : "";
                         string tAlbum = element.TryGetProperty("album", out var alp) ? alp.GetString() ?? "" : "";
                         string tCover = element.TryGetProperty("coverUrl", out var cp) ? cp.GetString() ?? "" : "";
+                        if (string.IsNullOrWhiteSpace(tCover)) tCover = fallbackEntityCover;
 
                         if (string.IsNullOrWhiteSpace(tTitle)) continue;
 

@@ -71,7 +71,8 @@ namespace Ripify.Helpers
         private static HttpClient CreateClient()
         {
             var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("Ripify/1.0");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
             return client;
         }
 
@@ -294,9 +295,11 @@ namespace Ripify.Helpers
 
             if (url.Contains("i.scdn.co/image/", StringComparison.OrdinalIgnoreCase))
             {
-                url = url
-                    .Replace("ab67616d00004851", "ab67616d0000b273", StringComparison.OrdinalIgnoreCase)
-                    .Replace("ab67616d00001e02", "ab67616d0000b273", StringComparison.OrdinalIgnoreCase);
+                url = Regex.Replace(
+                    url,
+                    @"ab67616d0000[0-9a-f]{4}(?=[0-9a-f]{24})",
+                    "ab67616d0000b273",
+                    RegexOptions.IgnoreCase);
                 return url;
             }
 
@@ -311,6 +314,84 @@ namespace Ripify.Helpers
             }
 
             return url;
+        }
+
+        public static async Task<string> FetchSpotifyOEmbedCoverAsync(string type, string id, CancellationToken ct = default)
+        {
+            if (string.IsNullOrWhiteSpace(type) || string.IsNullOrWhiteSpace(id))
+                return string.Empty;
+
+            string cleanType = type.Trim().ToLowerInvariant();
+            string cleanId = id.Trim();
+
+            try
+            {
+                string targetUrl = $"https://open.spotify.com/{cleanType}/{cleanId}";
+                string oembedUrl = $"https://open.spotify.com/oembed?url={Uri.EscapeDataString(targetUrl)}";
+
+                using var resp = await Http.GetAsync(oembedUrl, ct);
+                if (resp.IsSuccessStatusCode)
+                {
+                    string json = await resp.Content.ReadAsStringAsync(ct);
+                    using var doc = System.Text.Json.JsonDocument.Parse(json);
+                    if (doc.RootElement.TryGetProperty("thumbnail_url", out var thumb) &&
+                        thumb.ValueKind == System.Text.Json.JsonValueKind.String)
+                    {
+                        string found = thumb.GetString() ?? string.Empty;
+                        if (!string.IsNullOrWhiteSpace(found))
+                            return UpgradeCoverArtUrl(found);
+                    }
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+
+            try
+            {
+                string embedUrl = $"https://open.spotify.com/embed/{cleanType}/{cleanId}";
+                using var resp = await Http.GetAsync(embedUrl, ct);
+                if (resp.IsSuccessStatusCode)
+                {
+                    string html = await resp.Content.ReadAsStringAsync(ct);
+
+                    string preferredPrefix = cleanType == "artist" ? "ab676161" : "ab67616d";
+                    Match prefMatch = Regex.Match(
+                        html,
+                        $@"https://i\.scdn\.co/image/{preferredPrefix}[0-9a-fA-F]+",
+                        RegexOptions.IgnoreCase);
+                    if (prefMatch.Success)
+                        return UpgradeCoverArtUrl(prefMatch.Value);
+
+                    Match anyScdn = Regex.Match(
+                        html,
+                        @"https://(?:i\.scdn\.co/image/|image-cdn-[a-z0-9-]+\.spotifycdn\.com/image/)[A-Za-z0-9_\-]+",
+                        RegexOptions.IgnoreCase);
+                    if (anyScdn.Success)
+                        return UpgradeCoverArtUrl(anyScdn.Value);
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+
+            try
+            {
+                string pageUrl = $"https://open.spotify.com/{cleanType}/{cleanId}";
+                using var resp = await Http.GetAsync(pageUrl, ct);
+                if (resp.IsSuccessStatusCode)
+                {
+                    string html = await resp.Content.ReadAsStringAsync(ct);
+                    Match ogMatch = Regex.Match(
+                        html,
+                        @"<meta\s+(?:property|name)=[""'](?:og:image|twitter:image)[""']\s+content=[""']([^""']+)[""']",
+                        RegexOptions.IgnoreCase);
+                    if (ogMatch.Success && ogMatch.Groups[1].Value.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                        return UpgradeCoverArtUrl(ogMatch.Groups[1].Value);
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+
+            return string.Empty;
         }
 
         public static async Task<byte[]?> DownloadImageAsBytes(string imageUrl, CancellationToken ct = default)
@@ -338,7 +419,18 @@ namespace Ripify.Helpers
                     {
                         byte[] data = await resp.Content.ReadAsByteArrayAsync(ct);
                         if (data.Length > 512)
-                            return data;
+                        {
+                            if (IsWebPOrAvi(data))
+                            {
+                                byte[]? converted = await ConvertImageBytesToJpegAsync(data, ct);
+                                if (converted is { Length: > 512 })
+                                    return converted;
+                            }
+                            else
+                            {
+                                return data;
+                            }
+                        }
                     }
                 }
                 catch (OperationCanceledException)
@@ -346,6 +438,65 @@ namespace Ripify.Helpers
                     throw;
                 }
                 catch { }
+            }
+
+            return null;
+        }
+
+        private static bool IsWebPOrAvi(byte[] data)
+        {
+            if (data.Length < 12) return false;
+
+            bool isWebP = data[0] == (byte)'R' && data[1] == (byte)'I' && data[2] == (byte)'F' && data[3] == (byte)'F' &&
+                          data[8] == (byte)'W' && data[9] == (byte)'E' && data[10] == (byte)'B' && data[11] == (byte)'P';
+            if (isWebP) return true;
+
+            bool isIsoBmff = data[4] == (byte)'f' && data[5] == (byte)'t' && data[6] == (byte)'y' && data[7] == (byte)'p';
+            return isIsoBmff;
+        }
+
+        private static async Task<byte[]?> ConvertImageBytesToJpegAsync(byte[] inputBytes, CancellationToken ct)
+        {
+            string ffmpegPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg.exe");
+            if (!System.IO.File.Exists(ffmpegPath))
+                return null;
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "RipifyStudio");
+            Directory.CreateDirectory(tempDir);
+            string id = Guid.NewGuid().ToString("N");
+            string inPath = Path.Combine(tempDir, $"cover_{id}.img");
+            string outPath = Path.Combine(tempDir, $"cover_{id}.jpg");
+
+            try
+            {
+                await System.IO.File.WriteAllBytesAsync(inPath, inputBytes, ct);
+
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = ffmpegPath,
+                    Arguments = $"-hide_banner -loglevel error -y -i \"{inPath}\" -frames:v 1 -q:v 2 \"{outPath}\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+
+                using var proc = System.Diagnostics.Process.Start(psi);
+                if (proc == null) return null;
+
+                await proc.WaitForExitAsync(ct);
+
+                if (proc.ExitCode == 0 && System.IO.File.Exists(outPath))
+                {
+                    byte[] jpg = await System.IO.File.ReadAllBytesAsync(outPath, ct);
+                    if (jpg.Length > 512)
+                        return jpg;
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+            finally
+            {
+                try { if (System.IO.File.Exists(inPath)) System.IO.File.Delete(inPath); } catch { }
+                try { if (System.IO.File.Exists(outPath)) System.IO.File.Delete(outPath); } catch { }
             }
 
             return null;

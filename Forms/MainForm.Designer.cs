@@ -159,8 +159,6 @@ namespace Ripify
             lblAboutEngine = new Label();
             linkYtDlp = new RipLinkRow();
             lineAboutVert = new Panel();
-            lblAboutLinksHdr = new Label();
-            linkStudio = new RipLinkRow();
             linkOvercapped = new RipLinkRow();
             linkDonate = new RipLinkRow();
             linkDiscord = new RipLinkRow();
@@ -229,7 +227,7 @@ namespace Ripify
             tabQueue.LinkedPanel = pnlQueue;
             tabQueue.Location = new Point(164, 2);
             tabQueue.Name = "tabQueue";
-            tabQueue.Selected = false;
+            tabQueue.Selected = true;
             tabQueue.Size = new Size(62, 45);
             tabQueue.TabIndex = 0;
             tabQueue.Text = "Queue";
@@ -251,7 +249,7 @@ namespace Ripify
             // 
             // lblEmptyQueue
             // 
-            lblEmptyQueue.BackColor = Color.FromArgb(10, 10, 12);
+            lblEmptyQueue.BackColor = Color.Transparent;
             lblEmptyQueue.Cursor = Cursors.Hand;
             lblEmptyQueue.Font = new Font("Segoe UI", 9.5F);
             lblEmptyQueue.ForeColor = Color.FromArgb(94, 94, 108);
@@ -1511,7 +1509,7 @@ namespace Ripify
             tabActivity.LinkedPanel = pnlActivity;
             tabActivity.Location = new Point(292, 2);
             tabActivity.Name = "tabActivity";
-            tabActivity.Selected = true;
+            tabActivity.Selected = false;
             tabActivity.Size = new Size(68, 45);
             tabActivity.TabIndex = 2;
             tabActivity.Text = "Session";
@@ -1778,8 +1776,6 @@ namespace Ripify
             pnlAbout.Controls.Add(lblAboutEngine);
             pnlAbout.Controls.Add(linkYtDlp);
             pnlAbout.Controls.Add(lineAboutVert);
-            pnlAbout.Controls.Add(lblAboutLinksHdr);
-            pnlAbout.Controls.Add(linkStudio);
             pnlAbout.Controls.Add(linkOvercapped);
             pnlAbout.Controls.Add(linkDonate);
             pnlAbout.Controls.Add(linkDiscord);
@@ -1904,7 +1900,7 @@ namespace Ripify
             // linkYtDlp
             // 
             linkYtDlp.BackColor = Color.FromArgb(10, 10, 12);
-            linkYtDlp.Location = new Point(483, 300);
+            linkYtDlp.Location = new Point(483, 191);
             linkYtDlp.Name = "linkYtDlp";
             linkYtDlp.Size = new Size(335, 62);
             linkYtDlp.Subtitle = "Open-source audio & video extraction engine";
@@ -1921,33 +1917,10 @@ namespace Ripify
             lineAboutVert.Size = new Size(1, 511);
             lineAboutVert.TabIndex = 7;
             // 
-            // lblAboutLinksHdr
-            // 
-            lblAboutLinksHdr.BackColor = Color.FromArgb(10, 10, 12);
-            lblAboutLinksHdr.Font = new Font("Segoe UI", 7.75F, FontStyle.Bold);
-            lblAboutLinksHdr.ForeColor = Color.FromArgb(94, 94, 108);
-            lblAboutLinksHdr.Location = new Point(499, 26);
-            lblAboutLinksHdr.Name = "lblAboutLinksHdr";
-            lblAboutLinksHdr.Size = new Size(280, 20);
-            lblAboutLinksHdr.TabIndex = 8;
-            lblAboutLinksHdr.Text = "VOID TECH STUDIOS";
-            // 
-            // linkStudio
-            // 
-            linkStudio.BackColor = Color.FromArgb(10, 10, 12);
-            linkStudio.Location = new Point(483, 52);
-            linkStudio.Name = "linkStudio";
-            linkStudio.Size = new Size(335, 62);
-            linkStudio.Subtitle = "Official website & other apps";
-            linkStudio.TabIndex = 9;
-            linkStudio.Title = "Void Tech Studios";
-            linkStudio.TrailingText = "↗";
-            linkStudio.Url = "https://voidtechstudios.us/";
-            // 
             // linkOvercapped
             // 
             linkOvercapped.BackColor = Color.FromArgb(10, 10, 12);
-            linkOvercapped.Location = new Point(483, 114);
+            linkOvercapped.Location = new Point(483, 5);
             linkOvercapped.Name = "linkOvercapped";
             linkOvercapped.Size = new Size(335, 62);
             linkOvercapped.Subtitle = "Free open-source PC & game optimizer";
@@ -1959,7 +1932,7 @@ namespace Ripify
             // linkDonate
             // 
             linkDonate.BackColor = Color.FromArgb(10, 10, 12);
-            linkDonate.Location = new Point(483, 176);
+            linkDonate.Location = new Point(483, 67);
             linkDonate.Name = "linkDonate";
             linkDonate.Size = new Size(335, 62);
             linkDonate.Subtitle = "Support free development on Buy Me a Coffee";
@@ -1971,14 +1944,14 @@ namespace Ripify
             // linkDiscord
             // 
             linkDiscord.BackColor = Color.FromArgb(10, 10, 12);
-            linkDiscord.Location = new Point(483, 238);
+            linkDiscord.Location = new Point(483, 129);
             linkDiscord.Name = "linkDiscord";
             linkDiscord.Size = new Size(335, 62);
             linkDiscord.Subtitle = "Community support & updates";
             linkDiscord.TabIndex = 12;
             linkDiscord.Title = "Discord Server";
             linkDiscord.TrailingText = "↗";
-            linkDiscord.Url = "https://discord.gg/vzB4uaWahM";
+            linkDiscord.Url = "https://discord.gg/agSNnGXamJ";
             // 
             // statusCookies
             // 
@@ -2023,10 +1996,10 @@ namespace Ripify
             // pnlContent
             // 
             pnlContent.BackColor = Color.FromArgb(10, 10, 12);
-            pnlContent.Controls.Add(pnlActivity);
-            pnlContent.Controls.Add(pnlAbout);
             pnlContent.Controls.Add(pnlQueue);
+            pnlContent.Controls.Add(pnlAbout);
             pnlContent.Controls.Add(pnlStudio);
+            pnlContent.Controls.Add(pnlActivity);
             pnlContent.Location = new Point(1, 48);
             pnlContent.Name = "pnlContent";
             pnlContent.Size = new Size(818, 511);
@@ -2238,8 +2211,6 @@ namespace Ripify
         private Label lblAboutEngine = null!;
         private RipLinkRow linkYtDlp = null!;
         private Panel lineAboutVert = null!;
-        private Label lblAboutLinksHdr = null!;
-        private RipLinkRow linkStudio = null!;
         private RipLinkRow linkOvercapped = null!;
         private RipLinkRow linkDonate = null!;
         private RipLinkRow linkDiscord = null!;
