@@ -1,4 +1,19 @@
-2.1.0.0
+2.2.0.0
+# Ripify v2.2.0.0
+
+## Full Spotify Artist Discography Support
+- Spotify artist links now pull the artist's full discography (/discography/all) across all albums, EPs, and singles instead of only grabbing the top 5 Popular tracks.
+- Artist links now route straight to the WebView2 scraper instead of waiting for yt-dlp to return 0 tracks first, with live release progress ("Scanning release X/Y") and automatic duplicate track filtering.
+- If /discography/all has no separate release links, Ripify falls back cleanly to the main artist page (clicking "See more" when available), fills in missing artist names from the page header, and uses the artist name for Playlist Subfolders.
+
+## Spotify Scraper & Cover Art Fixes
+- Fixed an infinite loop in the Spotify WebView2 scraper on artist pages where hitting the bottom of the page bounced scrollIntoView back up to the top 5 tracks and restarted scanning over and over. Scrolling now tracks max scroll depth one-way, only nudges rows that are actually below the viewport, and caps loop iterations so it can't get stuck.
+- Fixed blank album art on Spotify artist fetches in the Queue Mini-Player and Edit Track Info window. Spotify was serving WebP cover URLs (like ab67616d0000e1a3...) that WinForms GDI+ couldn't decode directly.
+- Updated Spotify cover URL upgrading to rewrite any ab67616d0000XXXX size or WebP variant to full 640x640 JPEG (ab67616d0000b273).
+- Added automatic WebP and AVIF detection with FFmpeg JPEG conversion when downloading cover art, so any WebP or AVIF cover from Spotify, YouTube, or a pasted URL displays properly in the UI and embeds cleanly into file tags.
+- Improved Spotify cover grabbing on album and discography pages (checking og:image, entity-image, srcset, spotifycdn.com, and discography cards) and added an oEmbed + /embed/ fallback when a lazy-loaded page image hasn't loaded yet.
+
+(Last Update)
 # Ripify v2.1.0.0
 
 ## Search Reliability & Rate-Limit Fixes
@@ -19,43 +34,3 @@
 ## Playlist Subfolder & Scraper Fixes
 - Fixed the Spotify WebView2 scraper grabbing "Your Library" from the sidebar instead of the actual playlist or album title.
 - Fixed Playlist Subfolders creating duplicate nested folders (like "Your Library\Your Library") when your download folder already ended with the same name.
-
-(Last Update)
-# Ripify v2.0.0.0
-
-## New Audio Studio Tab
-- Added a full Studio tab for editing and converting audio files locally with FFmpeg.
-- Load any track with Open Audio, drag and drop files right onto the Studio tab, or hit Last Rip to pull in the song you just downloaded.
-- Interactive waveform player with click-to-seek playback, a volume slider, and draggable IN/OUT handles to trim off long intros or outros (with a Reset Trim button).
-- Added Studio keyboard shortcuts: Space to play/pause, I and O to drop IN/OUT trim markers while listening, and Left/Right arrows to nudge by 1 second (hold Shift for 5 seconds).
-- Built-in Tag & Cover Art Editor to edit Title, Artist, Album, Genre, Track #, swap or clear album art, save ID3 tags straight to the file, or rename the file to match its tags.
-- FFmpeg Export & Audio FX panel: convert between MP3, M4A (AAC), FLAC, WAV, and OPUS with selectable bitrates (320k, 256k, 192k, 128k).
-- Added quick audio FX presets (Bass Boost, Vocal Clarity, Slowed + Reverb, Nightcore, Warm Vinyl), Fade In / Fade Out controls, -14 LUFS loudness normalization, and dead-silence trimming.
-- Added Apply Filters and Remove Filters buttons so you can preview your FX, fades, normalization, silence trimming, and trim range live in the Studio player before exporting.
-- Choose whether to overwrite the original file or save a new copy with a _studio suffix.
-- Added Batch Files processing to run format conversions, normalization, silence trimming, fades, or FX across multiple audio files at once.
-
-## Direct Search & Built-In Preview Player
-- You can now type a song or artist name straight into the URL bar and hit Fetch to search YouTube directly and load the top matches into the queue.
-- Added a Mini-Player bar to the Queue tab with album cover art, play/pause and stop buttons, a live seekable waveform, elapsed and remaining time display, and its own volume slider.
-- Works for direct YouTube searches, YouTube videos and playlists, split chapters, and Spotify playlists so you can listen to any track before ripping it.
-- Playing audio in the Mini-Player automatically pauses the Studio player (and vice versa), and both volume levels save between sessions.
-
-## Downloader, Chapters & Queue Upgrades
-- Added a YouTube full-album chapter splitter. When you fetch a YouTube video with chapters (like full albums or mixes), Ripify can load each chapter as a separate numbered track, download the source once, and split and tag every track automatically with FFmpeg.
-- Upgraded album art grabbing to pull full 640x640 HD covers from Spotify and HD thumbnails from YouTube instead of blurry 64x64 thumbnails.
-- Added Smart YouTube Match Scoring so Spotify searches prefer official audio and Topic channels instead of covers, live sets, remixes, or 1-hour loops.
-- Downloads are no longer locked to 320k MP3. You can now rip directly to MP3, M4A, FLAC, WAV, or OPUS at your chosen bitrate.
-- Added custom file naming patterns (Artist - Title, 01 - Artist - Title, 01 - Title, or Title) and an option to save playlists and albums into their own named subfolders.
-- Added optional automatic -14 LUFS loudness normalization and silence trimming right after each track finishes downloading.
-- Added a search bar above the track list to filter big playlists on the fly.
-- Added a right-click menu on the track queue to preview a track, edit its metadata before ripping, open or search it on YouTube, copy track names, or remove selected tracks.
-- Upgraded the Edit Track Info popup so you can upload a local album cover image straight from your PC (with a live preview and Clear button) or optionally paste an image URL.
-
-## Cookies, Settings & Fixes
-- Added browser cookie auto-import in Settings (--cookies-from-browser) with support for Google Chrome, Firefox, Edge, Brave, Opera, cookies.txt, or None.
-- Added a built-in "Sign in to YouTube..." window inside Ripify that logs into YouTube and saves a working cookies.txt automatically, no browser extensions needed and no Chrome cookie lock headaches.
-- If a Chromium browser blocks cookie access on Windows, Ripify automatically falls back to cookies.txt if you have one saved.
-- Fixed "Requested format is not available" errors on previews and downloads by widening yt-dlp format fallbacks, enabling Node alongside QuickJS, and automatically retrying without cookies when signed-in YouTube cookies hit format blocks.
-- Redesigned the Settings window to hold output format, bitrate, file naming, cookie source, chapter splitting, playlist subfolders, smart matching, post-download audio processing, and startup update checks, plus a Reset Defaults button.
-- Made the top tab bar draggable so you can grab and move the window without hunting for empty space, and updated the About tab text and layout for v2.0.
