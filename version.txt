@@ -1,4 +1,51 @@
-2.2.0.0
+3.0.0.0
+# Ripify v3.0.0.0
+
+## New Features
+- Added optional synced lyrics lookup via LRCLIB during tagging. Turn on Fetch Lyrics (LRCLIB) in Settings and toggle Save .lrc Sidecar File and Embed Lyrics in Audio Tags independently.
+- Added an alternate YouTube match picker. Right-click any queued Spotify track and choose Pick YouTube Match... to browse the top 5 scored results with channel name, duration, and match score, open any of them in your browser, or double-click / press Enter to lock it in before ripping.
+- Added Two-Pass Loudness Normalization under Settings (when Auto-Normalize is enabled). Runs an FFmpeg EBU R128 analysis pass first and applies linear gain on pass 2 to avoid dynamic pumping. Works on downloads, split chapters, Studio exports, and Studio batch runs (live Studio FX preview stays single-pass for speed), with automatic fallback to single-pass if measurement fails.
+- Added queue persistence (Remember Queue Across Restarts, on by default). Your loaded queue, playlist/collection name, and failed-track markers auto-save to queue.json and restore on launch so you can retry failed tracks without re-fetching.
+- Added token and subfolder naming presets in File Naming ({artist}/{album}/{track} - {title}, {artist}/{track} - {title}, {album}/{track} - {title}, {artist} - {title} ({year})) with path-traversal protection and Year / Disc # tag writing when available. Custom templates edited directly in settings.json are preserved.
+- Added Duplicate File Handling in Settings with Skip Existing, Overwrite, and Auto-Rename (2).
+- Added Export .m3u8 Playlist File to write a relative-path .m3u8 playlist when ripping 2 or more tracks.
+- Expanded the Settings window with vertical scrolling and dependent toggle states to fit the new options.
+
+## Audio Engine & Studio Upgrades
+- Replaced the legacy Windows MCI player (winmm.dll) with NAudio 3.4.0 (WaveOut + AudioFileReader). Audio playback errors now show the actual reason instead of failing silently.
+- Queue previews now prefer M4A (abr<=128) and scan waveform peaks directly with NAudio for .m4a, .mp3, .wav, and .aac instead of decoding full tracks into huge temp WAV files. WebM and Opus streams still fall back to FFmpeg decoding automatically.
+- Single-pass download and mastering: when Auto-Normalize or Auto-Trim Silence is enabled, yt-dlp grabs the raw audio stream and FFmpeg masters and encodes once instead of encoding twice (with a clean-encode fallback if filters fail). Applied to YouTube chapter album downloads as well.
+- Fixed FFmpeg filter order to run silenceremove -> FX -> loudnorm -> fade in -> fade out so loudness normalization stops boosting quiet fade tails. Fade-out uses a reverse-fade when silence trimming or speed FX (Slowed + Reverb, Nightcore) change track length (for clips up to 20 minutes).
+- Studio Remove Filters now updates live when changing FX presets, toggles, fades, or trim markers (including I / O hotkeys).
+- Studio Apply & Export now prompts you to save unsaved tag or cover art edits first so they are included in the exported file.
+- Non-overwrite Studio exports now increment (_studio, _studio_2, _studio_3) instead of silently overwriting an older _studio copy.
+- Studio batch processing can now be canceled (Batch Files... switches to Cancel Batch while running).
+
+## Queue, URL Routing & UI
+- The queue list now renders Title and Artist directly instead of splitting on " - " (which broke names containing dashes). Rows now show inline status badges (QUEUED, SEARCH..., %, MASTER..., DONE, SKIPPED, FAILED) with hover tooltips for skip and error details.
+- Fixed URL parsing and routing: added support for YouTube Shorts (/shorts/), /live/, /embed/, localized Spotify links (/intl-xx/), /embed/, legacy /user/{name}/playlist/{id}, and automatic expansion for spotify.link / spoti.fi short links.
+- Combined YouTube video and playlist links (watch?v=...&list=...) now ask whether to load the full playlist or just the single video. Unsupported URLs show a warning instead of getting sent to the Spotify scraper.
+- Added a Cancel button (and Escape shortcut) to the loading progress popup to abort long fetches and keep already-loaded tracks.
+- Added queue shortcuts: press Delete to remove selected tracks, double-click a row to preview, drag and drop URLs straight onto the Queue tab, and right-click downloaded tracks to Send to Studio.
+
+## Config, Performance & Portability
+- Upgraded to .NET 10 (net10.0-windows) and removed the Microsoft.VisualBasic dependency.
+- Replaced UserCFG.ini and ANSI Win32 INI calls with UTF-8 JSON (settings.json and recent.json), fixing corrupted non-ASCII download paths and repeated 14x disk reads/writes. Existing UserCFG.ini settings and recent links migrate automatically on first launch and the old file is kept as a backup.
+- Added centralized path handling: configs and logs stay next to Ripify.exe when writable (or when a portable.flag file is present), and automatically fall back to %LocalAppData%\Ripify in read-only folders. WebView2 scraper data now lives in %LocalAppData%\Ripify\WebView2.
+- Replaced the slow per-track substring duplicate scan with a single pre-flight HashSet index checked before the download sleep delay. Skips existing tracks without wasting time sleeping and fixes false-positive skips on short titles like "One" or "Home".
+- Cached rendered waveform bitmaps, shared GDI+ fonts/brushes/pens, and measured line heights in the Session log and Update notes views (and stopped both views from stealing focus on hover).
+- Debounced volume sliders (400 ms) and queue filtering (150 ms), throttled download progress updates, added a 128-image in-memory cover art cache, cached the parsed YouTube cookie header, reused resolved preview YouTube URLs and a single shared YoutubeClient, sped up WAV peak scanning, and moved first-run binary extraction off the UI thread.
+
+## Stability & Bug Fixes
+- Added a unified ProcessRunner using ArgumentList (no raw quote interpolation or flag injection), concurrent stdout/stderr draining to prevent 4 KB pipe deadlocks, timeouts, and process-tree cleanup on cancel. Removed --no-check-certificate so yt-dlp validates TLS certificates normally.
+- Fixed conditional embedding for Executables\qjs.exe, switched binary extraction to streamed temp-file writes, and updated chapter fetching to reuse the JS runtime check instead of a hardcoded path.
+- Canceling downloads now waits for active workers to finish before disposing tokens and semaphores. Chapter downloads now respect the concurrency limit and no longer double-count failures if a group fails partway through.
+- Added timeouts to the Spotify WebView2 scraper (30s init/navigation, 45s script inactivity, 5 min total) so a stalled page cannot trap the app behind the progress dialog.
+- Split yt-dlp updater timeouts (30s API, 10 min binary download), guarded against empty --version output, and added automatic rollback if swapping the executable fails.
+- Added thread-safe logging with FileShare.ReadWrite, 5 MB log rotation (log_file.1.txt), and global unhandled exception handlers.
+- Fixed GDI/handle leaks (ProgressForm, RipContextMenuStrip, RecentFilesManager, RipWindowContainer), rapid-click preview races, disposed-form crashes on async UI callbacks, delayed SmartBounds window clamping on drag drop, Windows reserved filename sanitization, exact .youtube.com cookie domain matching, and multi-monitor toast centering.
+
+(Last Update)
 # Ripify v2.2.0.0
 
 ## Full Spotify Artist Discography Support
@@ -12,25 +59,3 @@
 - Updated Spotify cover URL upgrading to rewrite any ab67616d0000XXXX size or WebP variant to full 640x640 JPEG (ab67616d0000b273).
 - Added automatic WebP and AVIF detection with FFmpeg JPEG conversion when downloading cover art, so any WebP or AVIF cover from Spotify, YouTube, or a pasted URL displays properly in the UI and embeds cleanly into file tags.
 - Improved Spotify cover grabbing on album and discography pages (checking og:image, entity-image, srcset, spotifycdn.com, and discography cards) and added an oEmbed + /embed/ fallback when a lazy-loaded page image hasn't loaded yet.
-
-(Last Update)
-# Ripify v2.1.0.0
-
-## Search Reliability & Rate-Limit Fixes
-- Added an automatic yt-dlp search fallback (ytsearch) using your signed-in cookies whenever YouTube throttles anonymous searches and starts returning "0 YouTube search results returned" on big playlists.
-- If anonymous search fails twice in a row while yt-dlp search works, Ripify automatically switches straight to yt-dlp search for 15 minutes instead of keeping on hitting the throttle.
-- Added a simplified search query fallback (primary artist + cleaned track title) to catch multi-artist Spotify tracks that fail when searched verbatim.
-- Applied the new search fallback across Spotify ripping, direct URL-bar searches, and the Queue Mini-Player previewer.
-- Added a direct youtube.com/results web search fallback (using your cookies.txt) when anonymous YouTube searches get throttled, giving Ripify a fast 3-step search chain (YoutubeExplode -> Web HTML -> yt-dlp).
-- Fixed a JSON parsing bug in the yt-dlp search fallback where missing thumbnail sizes caused valid search results to be silently dropped.
-- Added search pacing across concurrent download threads and switched to a shared YouTube client so multi-thread rips stop hammering YouTube search all at once.
-- Added search failure diagnostics to the Session tab and download log so you can see the exact error if all search methods return 0 results.
-
-## Queue Selection & Performance Fixes
-- Fixed Ctrl+A in the track queue jumping around to songs starting with "A" instead of selecting everything. Ctrl+A now selects the full track list right away.
-- Fixed the Select All button jumping around and lagging through big playlists. Selecting all tracks is now instant, keeps your scroll position where it is, and stops triggering cover art and UI updates on every single row.
-- Fixed the same bulk selection slowdown on the None button and the queue filter box.
-
-## Playlist Subfolder & Scraper Fixes
-- Fixed the Spotify WebView2 scraper grabbing "Your Library" from the sidebar instead of the actual playlist or album title.
-- Fixed Playlist Subfolders creating duplicate nested folders (like "Your Library\Your Library") when your download folder already ended with the same name.
