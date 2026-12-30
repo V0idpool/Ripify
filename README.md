@@ -274,3 +274,64 @@ All settings are stored in `settings.json` (UTF-8) inside Ripify's data folder a
   "StudioVolume": 85,
   "PreviewVolume": 85
 }
+```
+
+| Key | Options / Description |
+|---|---|
+| `DownloadPath` | Default folder where ripped tracks are saved (leave blank to prompt every time). |
+| `MaxDownloads` | Concurrent download threads (`1` to `10`). `1` to `3` is recommended to avoid YouTube rate limits. |
+| `AudioFormat` | `mp3`, `m4a`, `flac`, `wav`, or `opus`. |
+| `AudioBitrate` | `320k`, `256k`, `192k`, or `128k` (ignored for lossless FLAC/WAV). |
+| `FileNamePattern` | Presets include `Artist - Title`, `01 - Artist - Title`, `01 - Title`, `Title`, `{artist}/{album}/{track} - {title}`, `{artist}/{track} - {title}`, `{album}/{track} - {title}`, and `{artist} - {title} ({year})`. Custom templates edited in `settings.json` are preserved and support `{artist}`, `{album}`, `{track}`, `{title}`, `{year}`, `{disc}`, and `/` subfolders. |
+| `CookieSource` | `file` (`cookies.txt`), `chrome`, `firefox`, `edge`, `brave`, `opera`, or `none`. |
+| `PlaylistSubfolder` | `true` / `false` to save playlists and albums inside their own named subfolder. |
+| `SplitYouTubeChapters` | `true` / `false` to detect and split YouTube album chapters into separate tracks. |
+| `AutoNormalize` | `true` / `false` to apply `-14 LUFS` loudness normalization when ripping. |
+| `TwoPassLoudnorm` | `true` / `false` to use two-pass linear EBU R128 normalization when `AutoNormalize` is on (also used by Studio exports and batch runs). |
+| `AutoTrimSilence` | `true` / `false` to strip quiet intros and trailing silence when ripping. |
+| `SmartYouTubeMatch` | `true` / `false` to rank YouTube search results toward Official Audio / Topic uploads. |
+| `DuplicateMode` | `skip` (skip existing), `overwrite` (replace existing), or `rename` (save as `Name (2)`). |
+| `ExportM3u8` | `true` / `false` to write a relative-path `.m3u8` playlist when ripping 2 or more tracks. |
+| `FetchLyrics` | `true` / `false` to look up lyrics on LRCLIB during tagging. |
+| `EmbedLyrics` | `true` / `false` to embed fetched lyrics into MP3 / FLAC / M4A / OPUS tags (when `FetchLyrics` is on). |
+| `SaveLrcFile` | `true` / `false` to save synced timestamps as a matching `.lrc` sidecar file (when `FetchLyrics` is on). |
+| `PersistQueue` | `true` / `false` to auto-save loaded tracks and failed items to `queue.json` across restarts. |
+| `CheckUpdatesOnStart` | `true` / `false` to check GitHub for newer Ripify releases on startup. |
+| `StudioVolume` / `PreviewVolume` | Saved playback volume (`0` to `100`) for the Audio Studio and Queue Mini-Player. |
+
+[Back to top](#ripify)
+
+---
+
+## Troubleshooting
+
+- **"Could not copy Chrome cookie database" or DPAPI errors**: Chrome and Edge lock and encrypt their cookies on Windows while open. Click **Settings > Sign in to YouTube...** to generate a local `cookies.txt` instead, or switch Cookie Source to Firefox.
+- **"Requested format is not available"**: Usually means YouTube rotated or flagged your session cookies, or `yt-dlp.exe` needs an update. Ripify will automatically retry without cookies and check GitHub for a newer `yt-dlp.exe`. You can also click **Update yt-dlp Engine** in the **Session** tab or refresh your login via **Sign in to YouTube...**.
+- **Wrong YouTube track got downloaded for a Spotify song**: Right-click the track in the queue and pick **Pick YouTube Match...** to select the right upload from the top 5 scored results, then rip it again.
+- **Spotify playlist returns 0 tracks or hangs**: Make sure the Spotify playlist is set to **Public**. Ripify automatically falls back to its built-in WebView2 scraper when `yt-dlp` cannot read a Spotify URL directly, and now times out instead of hanging forever if a page gets blocked. You can also click **Cancel** (or press `Escape`) on the loading window.
+- **Warning about missing `qjs.exe` on startup**: `yt-dlp` uses QuickJS (or Node.js) to solve YouTube JS challenges. Drop `qjs.exe` into Ripify's folder (or install Node.js) if you see that warning in the Session log.
+- **Need to see what failed?**: Hover the `FAILED` badge on the track row for the short error, or check the **Session** tab / click **Open Log File** for the full `yt-dlp` or FFmpeg output.
+
+[Back to top](#ripify)
+
+---
+
+## Links and Support
+
+- **Discord Server**: [https://discord.gg/agSNnGXamJ](https://discord.gg/agSNnGXamJ)
+- **Releases & Source**: [Ripify on GitHub](https://github.com/V0idpool/Ripify)
+- **Void Tech Studios**: [https://voidtechstudios.us/](https://voidtechstudios.us/)
+- **Overcapped PC & Gaming Optimizer**: [https://overcapped.us/](https://overcapped.us/)
+
+- **Support Development**: [Buy Me a Coffee](https://buymeacoffee.com/rustforgedev)
+- **Extraction Tools**: [yt-dlp on GitHub](https://github.com/yt-dlp/yt-dlp)
+
+If Ripify saves you some time, feel free to star the repo or buy me a coffee to help keep it updated. Thanks for using Ripify!
+
+## Disclaimer
+
+Ripify is an independent, free, open-source project and is not affiliated with, endorsed by, or connected to Spotify, YouTube, or Google in any way. All trademarks, logos, and brand names belong to their respective owners.
+
+Ripify does not bypass Spotify DRM or pull audio files directly from Spotify servers. It is a local front-end wrapper around open-source tools (`yt-dlp`, `FFmpeg`, `NAudio`, `TagLibSharp`) and is intended strictly for personal use, archiving audio you own or have permission to download, and working with royalty-free or Creative Commons content.
+
+You are solely responsible for how you use this software and for following your local copyright laws and the Terms of Service of any third-party platform you interact with. This software is provided "as is" under the GNU GPLv3 license with no warranty of any kind. Void Tech Studios and the developer assume no liability for misuse, copyright violations, or account restrictions resulting from the use of this app.
