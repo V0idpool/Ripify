@@ -1,4 +1,23 @@
-3.0.0.0
+3.0.0.1
+# Ripify v3.0.0.1
+
+## YouTube Match Picker Crash Fix
+- Fixed an "Object reference not set to an instance of an object" crash when right-clicking a Spotify track and choosing Pick YouTube Match... The dialog was hooking SelectedIndexChanged and selecting the first row before the footer buttons were created.
+- Added null and empty URL guards when loading search candidates into the picker and when clicking Open in Browser.
+
+## Faster Preview Playback (No Quality Loss)
+- Previewing a track you already downloaded (.mp3, .m4a, .wav, or .aac) now plays straight off disk with no yt-dlp call or temp file. Already-downloaded .flac and .opus files decode straight to a cached temp WAV instead of re-downloading. Already-split local chapter files also play from 0:00 instead of jumping to or stopping at the old chapter timestamps.
+- Queue previews no longer wait to scan the entire file's waveform before starting playback. The mini waveform shows a seekable flat progress bar with a playhead right away, then swaps in the full waveform bars once the background scan finishes.
+- Added a session preview cache that keeps the last 12 preview files and their computed waveform peaks in %TEMP%\RipifyStudio, so switching back to a track you already previewed starts right away. The cache is still cleared on exit.
+- Trimmed unnecessary yt-dlp flags on preview downloads (--no-warnings, --no-part, --no-mtime, --no-write-subs, --no-write-thumbnail, --concurrent-fragments 4) and saved resolved Spotify preview URLs to queue.json so they are not looked up again. Audio quality is unchanged (same M4A abr<=128 stream selection and full 44.1 kHz stereo PCM fallback for WebM/Opus).
+
+## Browser Cookie Fallback Caching
+- Fixed "Browser cookie read failed (Chrome), falling back to cookies.txt..." spamming the log and wasting an extra failed yt-dlp spawn on every track when a browser's cookie database is locked (like Chrome on Windows).
+- Once a browser cookie source fails with a lock or DPAPI error (and cookies.txt exists), Ripify now logs it once, switches the top-bar badge to Cookies OK (with a note in the Session tab showing the fallback is active), and routes all remaining downloads, previews, chapter lookups, and yt-dlp searches straight to cookies.txt for the rest of the session.
+- Saving Settings or clicking Reload Config on the Session tab resets the cache if you close your browser and want Ripify to try reading from it again.
+
+
+(Last Update)
 # Ripify v3.0.0.0
 
 ## New Features
@@ -44,18 +63,3 @@
 - Split yt-dlp updater timeouts (30s API, 10 min binary download), guarded against empty --version output, and added automatic rollback if swapping the executable fails.
 - Added thread-safe logging with FileShare.ReadWrite, 5 MB log rotation (log_file.1.txt), and global unhandled exception handlers.
 - Fixed GDI/handle leaks (ProgressForm, RipContextMenuStrip, RecentFilesManager, RipWindowContainer), rapid-click preview races, disposed-form crashes on async UI callbacks, delayed SmartBounds window clamping on drag drop, Windows reserved filename sanitization, exact .youtube.com cookie domain matching, and multi-monitor toast centering.
-
-(Last Update)
-# Ripify v2.2.0.0
-
-## Full Spotify Artist Discography Support
-- Spotify artist links now pull the artist's full discography (/discography/all) across all albums, EPs, and singles instead of only grabbing the top 5 Popular tracks.
-- Artist links now route straight to the WebView2 scraper instead of waiting for yt-dlp to return 0 tracks first, with live release progress ("Scanning release X/Y") and automatic duplicate track filtering.
-- If /discography/all has no separate release links, Ripify falls back cleanly to the main artist page (clicking "See more" when available), fills in missing artist names from the page header, and uses the artist name for Playlist Subfolders.
-
-## Spotify Scraper & Cover Art Fixes
-- Fixed an infinite loop in the Spotify WebView2 scraper on artist pages where hitting the bottom of the page bounced scrollIntoView back up to the top 5 tracks and restarted scanning over and over. Scrolling now tracks max scroll depth one-way, only nudges rows that are actually below the viewport, and caps loop iterations so it can't get stuck.
-- Fixed blank album art on Spotify artist fetches in the Queue Mini-Player and Edit Track Info window. Spotify was serving WebP cover URLs (like ab67616d0000e1a3...) that WinForms GDI+ couldn't decode directly.
-- Updated Spotify cover URL upgrading to rewrite any ab67616d0000XXXX size or WebP variant to full 640x640 JPEG (ab67616d0000b273).
-- Added automatic WebP and AVIF detection with FFmpeg JPEG conversion when downloading cover art, so any WebP or AVIF cover from Spotify, YouTube, or a pasted URL displays properly in the UI and embeds cleanly into file tags.
-- Improved Spotify cover grabbing on album and discography pages (checking og:image, entity-image, srcset, spotifycdn.com, and discography cards) and added an oEmbed + /embed/ fallback when a lazy-loaded page image hasn't loaded yet.
