@@ -1,5 +1,5 @@
-﻿using Ripify;
-using Ripify.Helpers;
+#nullable enable
+
 using System;
 using System.Diagnostics;
 using System.Net.Http;
@@ -45,11 +45,11 @@ namespace Ripify.Helpers
 
                 Interlocked.Exchange(ref _lastCheckTicks, nowTicks);
 
-                using HttpResponseMessage response = await SharedHttpClient.GetAsync(VersionUrl);
+                using HttpResponseMessage response = await SharedHttpClient.GetAsync(VersionUrl).ConfigureAwait(false);
 
                 if (response.IsSuccessStatusCode)
                 {
-                    string rawContent = (await response.Content.ReadAsStringAsync()).Trim();
+                    string rawContent = (await response.Content.ReadAsStringAsync().ConfigureAwait(false)).Trim();
                     if (string.IsNullOrWhiteSpace(rawContent))
                         return;
 
@@ -95,27 +95,39 @@ namespace Ripify.Helpers
 
         private static void ShowUpdateAvailableDialog(string currentVer, string latestVer, string releaseNotes)
         {
+            MainForm? owner = MainForm.Instance;
+            if (owner is null || owner.IsDisposed || owner.Disposing || !owner.IsHandleCreated)
+                return;
+
             void OpenDialog()
             {
-                using var dlg = new UpdateDlg(currentVer, latestVer, releaseNotes);
-                DialogResult result = MainForm.Instance is not null
-                    ? dlg.ShowDialog(MainForm.Instance)
-                    : dlg.ShowDialog();
+                if (owner.IsDisposed || owner.Disposing || !owner.IsHandleCreated)
+                    return;
 
-                if (result == DialogResult.OK)
+                using var dlg = new UpdateDlg(currentVer, latestVer, releaseNotes);
+                if (dlg.ShowDialog(owner) == DialogResult.OK)
                 {
-                    Process.Start(new ProcessStartInfo(DownloadUrl) { UseShellExecute = true });
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo(DownloadUrl) { UseShellExecute = true });
+                    }
+                    catch (Exception ex)
+                    {
+                        ExceptionHandler.LogError(ex);
+                        MessageBox.Show($"Could not open download page: {ex.Message}", "Ripify", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
                 }
             }
 
-            if (MainForm.Instance is not null && MainForm.Instance.InvokeRequired)
+            try
             {
-                MainForm.Instance.BeginInvoke((Action)OpenDialog);
+                if (owner.InvokeRequired)
+                    owner.BeginInvoke((Action)OpenDialog);
+                else
+                    OpenDialog();
             }
-            else
-            {
-                OpenDialog();
-            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
         }
     }
 }

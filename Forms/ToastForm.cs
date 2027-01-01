@@ -1,4 +1,4 @@
-﻿#nullable enable
+#nullable enable
 
 using System;
 using System.Drawing;
@@ -85,22 +85,14 @@ namespace Ripify
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
-            using (SolidBrush bg = new(RipPalette.SurfaceBar))
-                g.FillRectangle(bg, ClientRectangle);
+            g.FillRectangle(RipGdi.SurfaceBar, ClientRectangle);
+            g.FillRectangle(RipGdi.VinylRedBright, 0, 0, 3, Height);
+            g.DrawRectangle(RipGdi.BorderHairlinePen, 0, 0, Width - 1, Height - 1);
 
-            using (SolidBrush accent = new(RipPalette.VinylRedBright))
-                g.FillRectangle(accent, 0, 0, 3, Height);
-
-            using (Pen border = new(RipPalette.BorderHairline, 1f))
-                g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
-
-            using Font tagFont = new("Segoe UI", 7.25f, FontStyle.Bold);
-            using Font msgFont = new("Segoe UI", 9.25f, FontStyle.Bold);
-
-            RipDraw.Text(g, "RIPIFY", tagFont, new Rectangle(16, 10, Width - 28, 14), RipPalette.VinylRedBright,
+            RipDraw.Text(g, "RIPIFY", RipGdi.UiBold725, new Rectangle(16, 10, Width - 28, 14), RipPalette.VinylRedBright,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
 
-            RipDraw.Text(g, _message, msgFont, new Rectangle(16, 26, Width - 28, Height - 34), RipPalette.TextPrimary,
+            RipDraw.Text(g, _message, RipGdi.UiBold925, new Rectangle(16, 26, Width - 28, Height - 34), RipPalette.TextPrimary,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
         }
     }

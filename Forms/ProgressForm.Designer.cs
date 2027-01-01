@@ -1,4 +1,4 @@
-﻿using System.Drawing;
+using System.Drawing;
 using System.Windows.Forms;
 using Ripify.GUI;
 
@@ -29,6 +29,7 @@ namespace Ripify
             nsProgressBar1 = new RipScrubberBar();
             label3 = new Label();
             estimatedTimeLbl = new Label();
+            btnCancel = new RipButton();
             ripWindow.SuspendLayout();
             pnlBody.SuspendLayout();
             SuspendLayout();
@@ -61,6 +62,7 @@ namespace Ripify
             pnlBody.Controls.Add(nsProgressBar1);
             pnlBody.Controls.Add(label3);
             pnlBody.Controls.Add(estimatedTimeLbl);
+            pnlBody.Controls.Add(btnCancel);
             pnlBody.Location = new Point(1, 48);
             pnlBody.Name = "pnlBody";
             pnlBody.Size = new Size(458, 103);
@@ -125,6 +127,20 @@ namespace Ripify
             estimatedTimeLbl.TabIndex = 4;
             estimatedTimeLbl.Text = "Calculating...";
             // 
+            // btnCancel
+            // 
+            btnCancel.BackColor = Color.Transparent;
+            btnCancel.ButtonStyle = RipButtonStyle.Secondary;
+            btnCancel.CornerRadius = 4;
+            btnCancel.Font = new Font("Segoe UI", 8F, FontStyle.Bold);
+            btnCancel.ForeColor = Color.FromArgb(242, 242, 245);
+            btnCancel.Location = new Point(362, 62);
+            btnCancel.Name = "btnCancel";
+            btnCancel.Size = new Size(78, 26);
+            btnCancel.TabIndex = 5;
+            btnCancel.Text = "Cancel";
+            btnCancel.Click += btnCancel_Click;
+            // 
             // ProgressForm
             // 
             AutoScaleDimensions = new SizeF(7F, 15F);
@@ -157,5 +173,6 @@ namespace Ripify
         public Label estimatedTimeLbl = null!;
         public Label label3 = null!;
         public Label label1 = null!;
+        private RipButton btnCancel = null!;
     }
 }

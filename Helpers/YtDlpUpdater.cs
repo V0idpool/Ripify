@@ -1,8 +1,8 @@
-﻿#nullable enable
+#nullable enable
 
 using System;
-using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -22,16 +22,17 @@ namespace Ripify.Helpers
         private const string LatestReleaseApi = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
         private const string DirectLatestExeUrl = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
 
-        private static readonly HttpClient Http = CreateClient();
+        private static readonly HttpClient ApiHttp = CreateClient(TimeSpan.FromSeconds(30));
+        private static readonly HttpClient DownloadHttp = CreateClient(TimeSpan.FromMinutes(10));
         private static readonly SemaphoreSlim UpdateLock = new(1, 1);
 
         private static DateTime _lastCheckUtc = DateTime.MinValue;
         private static DateTime _lastUpdateAppliedUtc = DateTime.MinValue;
         private static readonly TimeSpan AutoCheckCooldown = TimeSpan.FromMinutes(10);
 
-        private static HttpClient CreateClient()
+        private static HttpClient CreateClient(TimeSpan timeout)
         {
-            var client = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
+            var client = new HttpClient { Timeout = timeout };
             client.DefaultRequestHeaders.UserAgent.ParseAdd("Ripify-Updater/1.0");
             client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
             return client;
@@ -41,9 +42,12 @@ namespace Ripify.Helpers
         {
             try
             {
-                foreach (string oldFile in Directory.GetFiles(baseDir, "yt-dlp.exe*.old"))
+                foreach (string pattern in new[] { "yt-dlp.exe*.old", "yt-dlp.exe.new" })
                 {
-                    try { File.Delete(oldFile); } catch { }
+                    foreach (string oldFile in Directory.GetFiles(baseDir, pattern))
+                    {
+                        try { File.Delete(oldFile); } catch { }
+                    }
                 }
             }
             catch { }
@@ -55,20 +59,26 @@ namespace Ripify.Helpers
 
             try
             {
-                using var p = Process.Start(new ProcessStartInfo
-                {
-                    FileName = ytDlpPath,
-                    Arguments = "--version",
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true
-                });
+                ProcessResult res = await ProcessRunner.RunAsync(
+                    ytDlpPath,
+                    new[] { "--version" },
+                    new ProcessRunOptions
+                    {
+                        CaptureStdout = true,
+                        Timeout = TimeSpan.FromSeconds(20)
+                    },
+                    ct).ConfigureAwait(false);
 
-                if (p == null) return string.Empty;
-                string output = (await p.StandardOutput.ReadToEndAsync(ct)).Trim();
-                await p.WaitForExitAsync(ct);
-                return output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)[0].Trim();
+                if (res.TimedOut || res.ExitCode != 0 || string.IsNullOrWhiteSpace(res.Stdout))
+                    return string.Empty;
+
+                return res.Stdout
+                    .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                    .FirstOrDefault()?.Trim() ?? string.Empty;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch
             {
@@ -83,33 +93,42 @@ namespace Ripify.Helpers
             Action<string>? onStatus = null,
             CancellationToken ct = default)
         {
-            await UpdateLock.WaitAsync(ct);
+            await UpdateLock.WaitAsync(ct).ConfigureAwait(false);
+            string tempPath = $"{ytDlpPath}.{Guid.NewGuid():N}.new";
+            string? backupPath = null;
+            bool movedOriginal = false;
+
             try
             {
                 if (!forceCheck && attemptStartedUtc.HasValue && _lastUpdateAppliedUtc > attemptStartedUtc.Value)
                 {
-                    string ver = await GetLocalVersion(ytDlpPath, ct);
+                    string ver = await GetLocalVersion(ytDlpPath, ct).ConfigureAwait(false);
                     return new YtDlpUpdateResult(false, true, ver, ver, $"yt-dlp was just updated to {ver}; retrying track.");
                 }
 
                 if (!forceCheck && (DateTime.UtcNow - _lastCheckUtc) < AutoCheckCooldown)
                 {
-                    string ver = await GetLocalVersion(ytDlpPath, ct);
+                    string ver = await GetLocalVersion(ytDlpPath, ct).ConfigureAwait(false);
                     return new YtDlpUpdateResult(false, false, ver, ver, "Already checked for yt-dlp updates recently.");
                 }
 
                 _lastCheckUtc = DateTime.UtcNow;
 
-                string localVersion = await GetLocalVersion(ytDlpPath, ct);
+                string localVersion = await GetLocalVersion(ytDlpPath, ct).ConfigureAwait(false);
+                if (string.IsNullOrEmpty(localVersion) && File.Exists(ytDlpPath) && !forceCheck)
+                {
+                    return new YtDlpUpdateResult(false, false, string.Empty, string.Empty, "Could not verify local yt-dlp version; skipping auto-update.");
+                }
+
                 onStatus?.Invoke($"Checking GitHub for yt-dlp updates (installed: {(string.IsNullOrEmpty(localVersion) ? "unknown" : localVersion)})...");
 
                 string latestTag = string.Empty;
                 string downloadUrl = DirectLatestExeUrl;
 
-                using (var resp = await Http.GetAsync(LatestReleaseApi, ct))
+                using (var resp = await ApiHttp.GetAsync(LatestReleaseApi, ct).ConfigureAwait(false))
                 {
                     resp.EnsureSuccessStatusCode();
-                    string json = await resp.Content.ReadAsStringAsync(ct);
+                    string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
 
                     using JsonDocument doc = JsonDocument.Parse(json);
                     JsonElement root = doc.RootElement;
@@ -144,42 +163,63 @@ namespace Ripify.Helpers
 
                 onStatus?.Invoke($"Updating yt-dlp {localVersion} -> {latestTag} from GitHub...");
 
-                string tempPath = ytDlpPath + ".new";
-                using (var dlResp = await Http.GetAsync(downloadUrl, HttpCompletionOption.ResponseHeadersRead, ct))
+                using (var dlResp = await DownloadHttp.GetAsync(downloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
                 {
                     dlResp.EnsureSuccessStatusCode();
-                    await using var netStream = await dlResp.Content.ReadAsStreamAsync(ct);
+                    await using var netStream = await dlResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
                     await using var fileStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
-                    await netStream.CopyToAsync(fileStream, ct);
+                    await netStream.CopyToAsync(fileStream, ct).ConfigureAwait(false);
                 }
 
                 if (new FileInfo(tempPath).Length < 1_000_000)
                 {
-                    try { File.Delete(tempPath); } catch { }
                     return new YtDlpUpdateResult(false, false, localVersion, latestTag, "Downloaded yt-dlp.exe was unexpectedly small; aborted swap.");
                 }
 
                 if (File.Exists(ytDlpPath))
                 {
-                    string backupPath = $"{ytDlpPath}.{DateTime.UtcNow.Ticks}.old";
+                    backupPath = $"{ytDlpPath}.{DateTime.UtcNow.Ticks}.old";
                     File.Move(ytDlpPath, backupPath, overwrite: true);
+                    movedOriginal = true;
                 }
 
                 File.Move(tempPath, ytDlpPath, overwrite: true);
+                movedOriginal = false;
                 _lastUpdateAppliedUtc = DateTime.UtcNow;
 
-                await ClearCache(ytDlpPath, ct);
+                await ClearCache(ytDlpPath, ct).ConfigureAwait(false);
 
-                string verified = await GetLocalVersion(ytDlpPath, ct);
+                string verified = await GetLocalVersion(ytDlpPath, ct).ConfigureAwait(false);
                 return new YtDlpUpdateResult(true, true, verified, latestTag, $"Updated yt-dlp to {verified} and cleared player cache.");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                TryRollback(ytDlpPath, backupPath, movedOriginal);
                 return new YtDlpUpdateResult(false, false, string.Empty, string.Empty, $"yt-dlp update check failed: {ex.Message}");
+            }
+            catch (OperationCanceledException)
+            {
+                TryRollback(ytDlpPath, backupPath, movedOriginal);
+                throw;
             }
             finally
             {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
                 UpdateLock.Release();
+            }
+        }
+
+        private static void TryRollback(string ytDlpPath, string? backupPath, bool movedOriginal)
+        {
+            if (!movedOriginal || string.IsNullOrEmpty(backupPath)) return;
+            try
+            {
+                if (!File.Exists(ytDlpPath) && File.Exists(backupPath))
+                    File.Move(backupPath, ytDlpPath, overwrite: true);
+            }
+            catch (Exception ex)
+            {
+                ExceptionHandler.LogMessage($"Failed to roll back yt-dlp.exe from backup: {ex.Message}");
             }
         }
 
@@ -187,17 +227,13 @@ namespace Ripify.Helpers
         {
             try
             {
-                using var p = Process.Start(new ProcessStartInfo
-                {
-                    FileName = ytDlpPath,
-                    Arguments = "--rm-cache-dir",
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true
-                });
-                if (p != null) await p.WaitForExitAsync(ct);
+                await ProcessRunner.RunAsync(
+                    ytDlpPath,
+                    new[] { "--rm-cache-dir" },
+                    new ProcessRunOptions { Timeout = TimeSpan.FromSeconds(20) },
+                    ct).ConfigureAwait(false);
             }
+            catch (OperationCanceledException) { throw; }
             catch { }
         }
 

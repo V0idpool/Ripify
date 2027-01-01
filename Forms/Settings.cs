@@ -45,6 +45,10 @@ namespace Ripify
             };
 
             int patternIdx = cmbFilePattern.Items.IndexOf(s.FileNamePattern);
+            if (patternIdx < 0 && !string.IsNullOrWhiteSpace(s.FileNamePattern))
+            {
+                patternIdx = cmbFilePattern.Items.Add(s.FileNamePattern);
+            }
             cmbFilePattern.SelectedIndex = patternIdx >= 0 ? patternIdx : 0;
 
             cmbCookieSource.SelectedIndex = (s.CookieSource ?? "file").ToLowerInvariant() switch
@@ -58,21 +62,51 @@ namespace Ripify
                 _ => 0
             };
 
+            cmbDuplicateMode.SelectedIndex = (s.DuplicateMode ?? "skip").ToLowerInvariant() switch
+            {
+                "overwrite" => 1,
+                "rename" => 2,
+                _ => 0
+            };
+
             tglPlaylistSubfolder.Checked = s.PlaylistSubfolder;
             tglSplitChapters.Checked = s.SplitYouTubeChapters;
             tglSmartMatch.Checked = s.SmartYouTubeMatch;
             tglAutoNormalize.Checked = s.AutoNormalize;
+            tglTwoPassLoudnorm.Checked = s.TwoPassLoudnorm;
             tglAutoTrimSilence.Checked = s.AutoTrimSilence;
             tglCheckUpdates.Checked = s.CheckUpdatesOnStart;
+            tglExportM3u8.Checked = s.ExportM3u8;
+            tglFetchLyrics.Checked = s.FetchLyrics;
+            tglSaveLrcFile.Checked = s.SaveLrcFile;
+            tglEmbedLyrics.Checked = s.EmbedLyrics;
+            tglPersistQueue.Checked = s.PersistQueue;
+            tglPreferYouTubeMusic.Checked = s.PreferYouTubeMusic;
 
             UpdateBitrateEnabledState();
             UpdateCookieHint();
+            UpdateDependentToggleStates();
         }
 
         private void UpdateBitrateEnabledState()
         {
             bool lossless = cmbAudioFormat.SelectedIndex is 2 or 3;
             cmbAudioBitrate.Enabled = !lossless;
+            lblFormatNote.Visible = lossless;
+        }
+
+        private void UpdateDependentToggleStates()
+        {
+            tglTwoPassLoudnorm.Enabled = tglAutoNormalize.Checked;
+            lblTwoPassTitle.ForeColor = tglAutoNormalize.Checked
+                ? Ripify.GUI.RipPalette.TextPrimary
+                : Ripify.GUI.RipPalette.TextMuted;
+
+            bool lyricsOn = tglFetchLyrics.Checked;
+            tglSaveLrcFile.Enabled = lyricsOn;
+            tglEmbedLyrics.Enabled = lyricsOn;
+            lblLrcTitle.ForeColor = lyricsOn ? Ripify.GUI.RipPalette.TextPrimary : Ripify.GUI.RipPalette.TextMuted;
+            lblEmbedLyricsTitle.ForeColor = lyricsOn ? Ripify.GUI.RipPalette.TextPrimary : Ripify.GUI.RipPalette.TextMuted;
         }
 
         private void UpdateCookieHint()
@@ -101,6 +135,16 @@ namespace Ripify
             UpdateCookieHint();
         }
 
+        private void tglAutoNormalize_CheckedChanged(object? sender, EventArgs e)
+        {
+            UpdateDependentToggleStates();
+        }
+
+        private void tglFetchLyrics_CheckedChanged(object? sender, EventArgs e)
+        {
+            UpdateDependentToggleStates();
+        }
+
         private void btnSignInYouTube_Click(object? sender, EventArgs e)
         {
             using var login = new YouTubeLoginDlg();
@@ -125,6 +169,7 @@ namespace Ripify
             var defaults = new AppSettings
             {
                 DownloadPath = downloadPath.Text.Trim(),
+                SpotifySignedInHint = _loaded.SpotifySignedInHint,
                 StudioVolume = _loaded.StudioVolume,
                 PreviewVolume = _loaded.PreviewVolume
             };
@@ -161,6 +206,13 @@ namespace Ripify
                 _ => "file"
             };
 
+            string dupMode = cmbDuplicateMode.SelectedIndex switch
+            {
+                1 => "overwrite",
+                2 => "rename",
+                _ => "skip"
+            };
+
             var settings = new AppSettings
             {
                 DownloadPath = downloadPath.Text.Trim(),
@@ -169,12 +221,21 @@ namespace Ripify
                 AudioBitrate = bitrate,
                 FileNamePattern = cmbFilePattern.SelectedItem?.ToString() ?? "Artist - Title",
                 CookieSource = cookieSrc,
+                DuplicateMode = dupMode,
                 PlaylistSubfolder = tglPlaylistSubfolder.Checked,
                 SplitYouTubeChapters = tglSplitChapters.Checked,
                 SmartYouTubeMatch = tglSmartMatch.Checked,
                 AutoNormalize = tglAutoNormalize.Checked,
+                TwoPassLoudnorm = tglTwoPassLoudnorm.Checked,
                 AutoTrimSilence = tglAutoTrimSilence.Checked,
                 CheckUpdatesOnStart = tglCheckUpdates.Checked,
+                ExportM3u8 = tglExportM3u8.Checked,
+                FetchLyrics = tglFetchLyrics.Checked,
+                SaveLrcFile = tglSaveLrcFile.Checked,
+                EmbedLyrics = tglEmbedLyrics.Checked,
+                PersistQueue = tglPersistQueue.Checked,
+                PreferYouTubeMusic = tglPreferYouTubeMusic.Checked,
+                SpotifySignedInHint = _loaded.SpotifySignedInHint,
                 StudioVolume = _loaded.StudioVolume,
                 PreviewVolume = _loaded.PreviewVolume
             };

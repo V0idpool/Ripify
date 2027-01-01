@@ -1,16 +1,18 @@
-﻿#nullable enable
+#nullable enable
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using NAudio.Wave;
 
 namespace Ripify.Helpers
 {
@@ -24,6 +26,7 @@ namespace Ripify.Helpers
         public double TrimEndSeconds { get; set; }
         public double TotalDurationSeconds { get; set; }
         public bool NormalizeLoudness { get; set; }
+        public bool TwoPassLoudnorm { get; set; }
         public bool TrimSilence { get; set; }
         public double FadeInSeconds { get; set; }
         public double FadeOutSeconds { get; set; }
@@ -35,6 +38,12 @@ namespace Ripify.Helpers
         string PreviewWavPath,
         float[] Peaks,
         double DurationSeconds);
+
+    public sealed record PreviewReadyResult(
+        string FilePath,
+        double DurationSeconds,
+        float[]? CachedPeaks,
+        bool IsFromCache);
 
     public sealed record YouTubeChapterItem(
         string Title,
@@ -53,34 +62,124 @@ namespace Ripify.Helpers
         string ChannelName,
         string Url,
         string ThumbnailUrl,
-        TimeSpan? Duration);
+        TimeSpan? Duration,
+        bool IsYouTubeMusic = false);
 
     public static class AudioStudioEngine
     {
-        public static readonly string[] FxPresets =
-        {
-            "None",
-            "Bass Boost",
-            "Vocal Clarity",
-            "Slowed + Reverb",
-            "Nightcore",
-            "Warm Vinyl"
-        };
+        public static readonly string[] FxPresets = AudioFxPresetStore.BuiltInPresetNames;
 
-        private static string FfmpegPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg.exe");
-        private static string FfprobePath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffprobe.exe");
-        private static string YtDlpPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "yt-dlp.exe");
-        private static string QjsPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "qjs.exe");
-        private static string FfmpegDir => AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
-        private static string PreviewCacheDir => Path.Combine(Path.GetTempPath(), "RipifyStudio");
+        private static string FfmpegPath => AppPaths.FfmpegPath;
+        private static string FfprobePath => AppPaths.FfprobePath;
+        private static string YtDlpPath => AppPaths.YtDlpPath;
+        private static string QjsPath => AppPaths.QjsPath;
+        private static string FfmpegDir => AppPaths.BaseDirectory;
+        private static string PreviewCacheDir => AppPaths.TempDir;
+        private const int MaxCachedPreviews = 12;
+        private sealed class CachedPreviewEntry
+        {
+            public required string FilePath;
+            public double DurationSeconds;
+            public float[]? Peaks;
+        }
+        private static readonly object PreviewLruLock = new();
+        private static readonly Dictionary<string, LinkedListNode<(string Key, CachedPreviewEntry Entry)>> PreviewLruMap = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly LinkedList<(string Key, CachedPreviewEntry Entry)> PreviewLruList = new();
         private static readonly HttpClient WebSearchHttp = CreateSearchHttpClient();
+
+        private static bool TryGetCachedPreview(string key, out PreviewReadyResult result)
+        {
+            lock (PreviewLruLock)
+            {
+                if (PreviewLruMap.TryGetValue(key, out var node))
+                {
+                    if (File.Exists(node.Value.Entry.FilePath))
+                    {
+                        PreviewLruList.Remove(node);
+                        PreviewLruList.AddFirst(node);
+                        result = new PreviewReadyResult(
+                            node.Value.Entry.FilePath,
+                            node.Value.Entry.DurationSeconds,
+                            node.Value.Entry.Peaks,
+                            IsFromCache: true);
+                        return true;
+                    }
+
+                    PreviewLruList.Remove(node);
+                    PreviewLruMap.Remove(key);
+                }
+            }
+
+            result = default!;
+            return false;
+        }
+
+        private static void StoreCachedPreview(string key, string filePath, double durationSeconds = 0, float[]? peaks = null)
+        {
+            string? evictedPath = null;
+            lock (PreviewLruLock)
+            {
+                if (PreviewLruMap.TryGetValue(key, out var existing))
+                {
+                    existing.Value.Entry.FilePath = filePath;
+                    if (durationSeconds > 0) existing.Value.Entry.DurationSeconds = durationSeconds;
+                    if (peaks is { Length: > 0 }) existing.Value.Entry.Peaks = peaks;
+                    PreviewLruList.Remove(existing);
+                    PreviewLruList.AddFirst(existing);
+                }
+                else
+                {
+                    var node = new LinkedListNode<(string Key, CachedPreviewEntry Entry)>((key, new CachedPreviewEntry
+                    {
+                        FilePath = filePath,
+                        DurationSeconds = durationSeconds,
+                        Peaks = peaks
+                    }));
+                    PreviewLruList.AddFirst(node);
+                    PreviewLruMap[key] = node;
+
+                    while (PreviewLruList.Count > MaxCachedPreviews && PreviewLruList.Last != null)
+                    {
+                        var last = PreviewLruList.Last;
+                        PreviewLruList.RemoveLast();
+                        PreviewLruMap.Remove(last.Value.Key);
+                        if (!last.Value.Entry.FilePath.Equals(filePath, StringComparison.OrdinalIgnoreCase))
+                            evictedPath = last.Value.Entry.FilePath;
+                    }
+                }
+            }
+
+            if (!string.IsNullOrEmpty(evictedPath))
+            {
+                try { if (File.Exists(evictedPath)) File.Delete(evictedPath); } catch { }
+            }
+        }
+
+        public static void UpdateCachedPreviewPeaks(string key, float[] peaks, double durationSeconds)
+        {
+            if (string.IsNullOrWhiteSpace(key) || peaks is not { Length: > 0 }) return;
+            lock (PreviewLruLock)
+            {
+                if (PreviewLruMap.TryGetValue(key, out var node))
+                {
+                    node.Value.Entry.Peaks = peaks;
+                    if (durationSeconds > 0) node.Value.Entry.DurationSeconds = durationSeconds;
+                }
+            }
+        }
 
         public static void CleanupTempPreviews()
         {
+            lock (PreviewLruLock)
+            {
+                PreviewLruMap.Clear();
+                PreviewLruList.Clear();
+            }
+
             try
             {
                 if (!Directory.Exists(PreviewCacheDir)) return;
-                foreach (string pattern in new[] { "preview_*.wav", "qprev_*.*", "albumsrc_*.*" })
+                foreach (string pattern in new[] { "preview_*.wav", "qprev_*.*", "albumsrc_*.*", "dlraw_*.*", "cover_*.*" })
                 {
                     foreach (string file in Directory.GetFiles(PreviewCacheDir, pattern))
                     {
@@ -89,6 +188,19 @@ namespace Ripify.Helpers
                 }
             }
             catch { }
+        }
+
+        internal static void AppendJsRuntimeArgs(IList<string> args)
+        {
+            if (File.Exists(QjsPath))
+            {
+                args.Add("--js-runtimes");
+                args.Add($"quickjs:{QjsPath}");
+            }
+            args.Add("--js-runtimes");
+            args.Add("node");
+            args.Add("--remote-components");
+            args.Add("ejs:github");
         }
 
         internal static string BuildJsRuntimeArgs()
@@ -116,25 +228,27 @@ namespace Ripify.Helpers
 
             try
             {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = FfprobePath,
-                    Arguments = $"-v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 \"{filePath}\"",
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true
-                };
+                ProcessResult res = await ProcessRunner.RunAsync(
+                    FfprobePath,
+                    new[] { "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", filePath },
+                    new ProcessRunOptions
+                    {
+                        CaptureStdout = true,
+                        Timeout = TimeSpan.FromSeconds(30)
+                    },
+                    ct).ConfigureAwait(false);
 
-                using var p = Process.Start(psi);
-                if (p == null) return 0;
+                if (res.TimedOut || res.ExitCode != 0)
+                    return 0;
 
-                string output = (await p.StandardOutput.ReadToEndAsync(ct)).Trim();
-                await p.WaitForExitAsync(ct);
-
+                string output = res.Stdout.Trim();
                 return double.TryParse(output, NumberStyles.Float, CultureInfo.InvariantCulture, out double sec) && sec > 0
                     ? sec
                     : 0;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch
             {
@@ -152,35 +266,37 @@ namespace Ripify.Helpers
 
             async Task<(int ExitCode, string Stdout, string Stderr)> RunDump(bool forceFileFallback)
             {
-                string cookieArgs = CookieHelper.BuildYtDlpCookieArgs(settings, forceFileFallback);
-                var psi = new ProcessStartInfo
-                {
-                    FileName = YtDlpPath,
-                    Arguments = $"--dump-json --no-playlist --no-warnings --no-check-certificate " +
-                                $"--js-runtimes \"quickjs:{QjsPath}\" " +
-                                $"--remote-components ejs:github " +
-                                $"{cookieArgs}\"{videoUrl}\"",
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true
-                };
+                var args = new List<string> { "--dump-json", "--no-playlist", "--no-warnings" };
+                AppendJsRuntimeArgs(args);
+                CookieHelper.AppendYtDlpCookieArgs(args, settings, forceFileFallback);
+                args.Add("--");
+                args.Add(videoUrl);
 
-                using var p = Process.Start(psi);
-                if (p == null) return (-1, string.Empty, "Could not launch yt-dlp.");
+                ProcessResult r = await ProcessRunner.RunAsync(
+                    YtDlpPath,
+                    args,
+                    new ProcessRunOptions
+                    {
+                        CaptureStdout = true,
+                        CaptureStderr = true,
+                        Timeout = TimeSpan.FromSeconds(45)
+                    },
+                    ct).ConfigureAwait(false);
 
-                Task<string> outTask = p.StandardOutput.ReadToEndAsync(ct);
-                Task<string> errTask = p.StandardError.ReadToEndAsync(ct);
-                await p.WaitForExitAsync(ct);
-                return (p.ExitCode, await outTask, await errTask);
+                return r.TimedOut ? (-1, string.Empty, "Timed out reading YouTube chapters.") : (r.ExitCode, r.Stdout, r.Stderr);
             }
 
             try
             {
+                bool triedBrowser = CookieHelper.IsBrowserSource(settings.CookieSource) && !CookieHelper.IsUsingFileFallback(settings);
                 var res = await RunDump(forceFileFallback: false);
-                if (res.ExitCode != 0 && CookieHelper.IsBrowserSource(settings.CookieSource) && CookieHelper.IsBrowserCookieFailure(res.Stderr))
+                if (res.ExitCode != 0 && triedBrowser && CookieHelper.IsBrowserCookieFailure(res.Stderr))
                 {
-                    res = await RunDump(forceFileFallback: true);
+                    if (File.Exists(CookieHelper.CookiesFilePath))
+                    {
+                        CookieHelper.MarkBrowserCookieFailed(settings.CookieSource);
+                        res = await RunDump(forceFileFallback: true);
+                    }
                 }
 
                 if (res.ExitCode != 0 || string.IsNullOrWhiteSpace(res.Stdout))
@@ -218,6 +334,10 @@ namespace Ripify.Helpers
                 }
 
                 return new YouTubeVideoChaptersResult(title, channel, thumb, duration, chapters);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch
             {
@@ -261,33 +381,24 @@ namespace Ripify.Helpers
 
             async Task<(int ExitCode, string Stdout, string Stderr)> RunSearch(bool forceFileFallback, bool bypassCookies)
             {
-                string cookieArgs = bypassCookies
-                    ? string.Empty
-                    : CookieHelper.BuildYtDlpCookieArgs(settings, forceFileFallback);
+                var args = new List<string> { "--flat-playlist", "--dump-json", "--ignore-errors" };
+                if (!bypassCookies)
+                    CookieHelper.AppendYtDlpCookieArgs(args, settings, forceFileFallback);
+                args.Add("--");
+                args.Add($"ytsearch{safeLimit}:{safeQuery}");
 
-                var psi = new ProcessStartInfo
-                {
-                    FileName = YtDlpPath,
-                    Arguments = $"--flat-playlist --dump-json --ignore-errors --no-check-certificate " +
-                                $"{cookieArgs}\"ytsearch{safeLimit}:{safeQuery}\"",
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true
-                };
+                ProcessResult r = await ProcessRunner.RunAsync(
+                    YtDlpPath,
+                    args,
+                    new ProcessRunOptions
+                    {
+                        CaptureStdout = true,
+                        CaptureStderr = true,
+                        Timeout = TimeSpan.FromSeconds(45)
+                    },
+                    ct).ConfigureAwait(false);
 
-                using var proc = Process.Start(psi);
-                if (proc == null) return (-1, string.Empty, "Could not launch yt-dlp.");
-
-                using var reg = ct.Register(() =>
-                {
-                    try { if (!proc.HasExited) proc.Kill(true); } catch { }
-                });
-
-                Task<string> outTask = proc.StandardOutput.ReadToEndAsync(ct);
-                Task<string> errTask = proc.StandardError.ReadToEndAsync(ct);
-                await proc.WaitForExitAsync(ct);
-                return (proc.ExitCode, await outTask, await errTask);
+                return r.TimedOut ? (-1, string.Empty, "yt-dlp search timed out.") : (r.ExitCode, r.Stdout, r.Stderr);
             }
 
             static List<YouTubeSearchCandidate> ParseYtDlpLines(string stdout)
@@ -358,11 +469,16 @@ namespace Ripify.Helpers
             try
             {
                 bool usedCookies = !string.IsNullOrEmpty(CookieHelper.BuildYtDlpCookieArgs(settings, false));
+                bool triedBrowser = CookieHelper.IsBrowserSource(settings.CookieSource) && !CookieHelper.IsUsingFileFallback(settings);
                 var res = await RunSearch(forceFileFallback: false, bypassCookies: false);
 
-                if (res.ExitCode != 0 && CookieHelper.IsBrowserSource(settings.CookieSource) && CookieHelper.IsBrowserCookieFailure(res.Stderr))
+                if (res.ExitCode != 0 && triedBrowser && CookieHelper.IsBrowserCookieFailure(res.Stderr))
                 {
-                    res = await RunSearch(forceFileFallback: true, bypassCookies: false);
+                    if (File.Exists(CookieHelper.CookiesFilePath))
+                    {
+                        CookieHelper.MarkBrowserCookieFailed(settings.CookieSource);
+                        res = await RunSearch(forceFileFallback: true, bypassCookies: false);
+                    }
                 }
 
                 results = ParseYtDlpLines(res.Stdout);
@@ -393,6 +509,440 @@ namespace Ripify.Helpers
             {
                 return (results, ex.Message);
             }
+        }
+
+        private const string YtmClientVersion = "1.20260101.03.00";
+        private const string YtmSongsFilterParam = "EgWKAQIIAWoKEAMQBBAJEAoQBQ==";
+
+        public static async Task<(List<YouTubeSearchCandidate> Results, string Error)> SearchYouTubeMusicAsync(
+            string query,
+            int limit,
+            AppSettings settings,
+            CancellationToken ct = default)
+        {
+            var results = new List<YouTubeSearchCandidate>();
+            if (string.IsNullOrWhiteSpace(query))
+                return (results, "Empty query");
+
+            int safeLimit = Math.Clamp(limit, 1, 25);
+
+            var (filtered, filteredErr) = await PostYouTubeMusicSearchAsync(query, safeLimit, YtmSongsFilterParam, settings, ct).ConfigureAwait(false);
+            if (filtered.Count > 0)
+                return (filtered, string.Empty);
+
+            var (unfiltered, unfilteredErr) = await PostYouTubeMusicSearchAsync(query, safeLimit, null, settings, ct).ConfigureAwait(false);
+            if (unfiltered.Count > 0)
+                return (unfiltered, string.Empty);
+
+            string err = !string.IsNullOrWhiteSpace(filteredErr) ? filteredErr : unfilteredErr;
+            return (results, err);
+        }
+
+        private static async Task<(List<YouTubeSearchCandidate> Results, string Error)> PostYouTubeMusicSearchAsync(
+            string query,
+            int limit,
+            string? filterParams,
+            AppSettings settings,
+            CancellationToken ct)
+        {
+            var results = new List<YouTubeSearchCandidate>();
+            try
+            {
+                object payload = string.IsNullOrEmpty(filterParams)
+                    ? new
+                    {
+                        context = new
+                        {
+                            client = new
+                            {
+                                clientName = "WEB_REMIX",
+                                clientVersion = YtmClientVersion,
+                                hl = "en",
+                                gl = "US"
+                            }
+                        },
+                        query
+                    }
+                    : new
+                    {
+                        context = new
+                        {
+                            client = new
+                            {
+                                clientName = "WEB_REMIX",
+                                clientVersion = YtmClientVersion,
+                                hl = "en",
+                                gl = "US"
+                            }
+                        },
+                        query,
+                        @params = filterParams
+                    };
+
+                string bodyJson = JsonSerializer.Serialize(payload);
+                using var req = new HttpRequestMessage(HttpMethod.Post, "https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+                {
+                    Content = new StringContent(bodyJson, Encoding.UTF8, "application/json")
+                };
+
+                req.Headers.TryAddWithoutValidation("Origin", "https://music.youtube.com");
+                req.Headers.TryAddWithoutValidation("Referer", "https://music.youtube.com/");
+                req.Headers.TryAddWithoutValidation("X-YouTube-Client-Name", "67");
+                req.Headers.TryAddWithoutValidation("X-YouTube-Client-Version", YtmClientVersion);
+
+                string cookieHeader = CookieHelper.BuildYouTubeCookieHeader(settings);
+                if (!string.IsNullOrWhiteSpace(cookieHeader))
+                    req.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
+                else
+                    req.Headers.TryAddWithoutValidation("Cookie", "CONSENT=YES+cb; SOCS=CAI;");
+
+                using var resp = await WebSearchHttp.SendAsync(req, ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode)
+                    return (results, $"YT Music HTTP {(int)resp.StatusCode}");
+
+                string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(json))
+                    return (results, "Empty YT Music response");
+
+                using JsonDocument doc = JsonDocument.Parse(json);
+                var seenIds = new HashSet<string>(StringComparer.Ordinal);
+                bool isSongsFiltered = !string.IsNullOrEmpty(filterParams) && filterParams == YtmSongsFilterParam;
+                CollectMusicListItems(doc.RootElement, results, seenIds, limit, isSongsFiltered);
+
+                return (results, results.Count > 0 ? string.Empty : "No playable tracks in YT Music response");
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                return (results, ex.Message);
+            }
+        }
+
+        private static void CollectMusicListItems(
+            JsonElement element,
+            List<YouTubeSearchCandidate> results,
+            HashSet<string> seenIds,
+            int limit,
+            bool isSongsFiltered)
+        {
+            if (results.Count >= limit) return;
+
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                if (element.TryGetProperty("musicCardShelfRenderer", out var card) && card.ValueKind == JsonValueKind.Object)
+                {
+                    var topCandidate = ParseMusicCardShelf(card);
+                    if (topCandidate != null && seenIds.Add(topCandidate.Url))
+                        results.Add(topCandidate);
+                }
+
+                if (element.TryGetProperty("musicResponsiveListItemRenderer", out var item) && item.ValueKind == JsonValueKind.Object)
+                {
+                    var candidate = ParseMusicListItem(item, isSongsFiltered);
+                    if (candidate != null && seenIds.Add(candidate.Url))
+                        results.Add(candidate);
+                    return;
+                }
+
+                foreach (JsonProperty prop in element.EnumerateObject())
+                {
+                    CollectMusicListItems(prop.Value, results, seenIds, limit, isSongsFiltered);
+                    if (results.Count >= limit) return;
+                }
+            }
+            else if (element.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement el in element.EnumerateArray())
+                {
+                    CollectMusicListItems(el, results, seenIds, limit, isSongsFiltered);
+                    if (results.Count >= limit) return;
+                }
+            }
+        }
+
+        private static YouTubeSearchCandidate? ParseMusicCardShelf(JsonElement card)
+        {
+            string videoId = string.Empty;
+            string videoType = string.Empty;
+
+            if (TryGetNested(card, out var titleWatch, "title", "runs") &&
+                titleWatch.ValueKind == JsonValueKind.Array && titleWatch.GetArrayLength() > 0 &&
+                TryGetNested(titleWatch[0], out var weTitle, "navigationEndpoint", "watchEndpoint"))
+            {
+                videoId = GetJsonStringSafe(weTitle, "videoId");
+                videoType = GetMusicVideoType(weTitle);
+            }
+
+            if (string.IsNullOrWhiteSpace(videoId) &&
+                TryGetNested(card, out var overlayWatch, "thumbnailOverlay", "musicItemThumbnailOverlayRenderer", "content", "musicPlayButtonRenderer", "playNavigationEndpoint", "watchEndpoint"))
+            {
+                videoId = GetJsonStringSafe(overlayWatch, "videoId");
+                videoType = GetMusicVideoType(overlayWatch);
+            }
+
+            if (string.IsNullOrWhiteSpace(videoId))
+                return null;
+
+            string title = card.TryGetProperty("title", out var tObj) ? ExtractRunsOrSimpleTextFromObj(tObj) : string.Empty;
+            if (string.IsNullOrWhiteSpace(title))
+                return null;
+
+            string artist = string.Empty;
+            TimeSpan? duration = null;
+            bool labelIsSong = false;
+            bool labelIsVideoOrPodcast = false;
+
+            if (card.TryGetProperty("subtitle", out var subObj) && subObj.ValueKind == JsonValueKind.Object)
+            {
+                ParseMusicMetaColumn(subObj, out artist, out duration, out labelIsSong, out labelIsVideoOrPodcast);
+            }
+
+            bool isAtv = videoType.Equals("MUSIC_VIDEO_TYPE_ATV", StringComparison.OrdinalIgnoreCase) ||
+                         (string.IsNullOrEmpty(videoType) && labelIsSong);
+            if (videoType.Equals("MUSIC_VIDEO_TYPE_OMV", StringComparison.OrdinalIgnoreCase) ||
+                videoType.Equals("MUSIC_VIDEO_TYPE_UGC", StringComparison.OrdinalIgnoreCase) ||
+                labelIsVideoOrPodcast)
+            {
+                isAtv = false;
+            }
+
+            string thumb = ExtractBestMusicThumbnail(card, videoId);
+            return new YouTubeSearchCandidate(title, artist, $"https://www.youtube.com/watch?v={videoId}", thumb, duration, IsYouTubeMusic: isAtv);
+        }
+
+        private static YouTubeSearchCandidate? ParseMusicListItem(JsonElement item, bool isSongsFiltered)
+        {
+            string videoId = string.Empty;
+            string videoType = string.Empty;
+
+            if (item.TryGetProperty("playlistItemData", out var pid) && pid.ValueKind == JsonValueKind.Object)
+                videoId = GetJsonStringSafe(pid, "videoId");
+
+            if (TryGetNested(item, out var overlayWatch, "overlay", "musicItemThumbnailOverlayRenderer", "content", "musicPlayButtonRenderer", "playNavigationEndpoint", "watchEndpoint"))
+            {
+                if (string.IsNullOrWhiteSpace(videoId))
+                    videoId = GetJsonStringSafe(overlayWatch, "videoId");
+                string vt = GetMusicVideoType(overlayWatch);
+                if (!string.IsNullOrEmpty(vt))
+                    videoType = vt;
+            }
+
+            string title = string.Empty;
+            string artist = string.Empty;
+            TimeSpan? duration = null;
+            bool labelIsSong = false;
+            bool labelIsVideoOrPodcast = false;
+
+            if (item.TryGetProperty("flexColumns", out var flexCols) && flexCols.ValueKind == JsonValueKind.Array)
+            {
+                if (flexCols.GetArrayLength() > 0 &&
+                    TryGetNested(flexCols[0], out var col0Text, "musicResponsiveListItemFlexColumnRenderer", "text"))
+                {
+                    title = ExtractRunsOrSimpleTextFromObj(col0Text);
+                    if (col0Text.TryGetProperty("runs", out var r0) && r0.ValueKind == JsonValueKind.Array && r0.GetArrayLength() > 0 &&
+                        TryGetNested(r0[0], out var we0, "navigationEndpoint", "watchEndpoint"))
+                    {
+                        if (string.IsNullOrWhiteSpace(videoId))
+                            videoId = GetJsonStringSafe(we0, "videoId");
+                        string vt = GetMusicVideoType(we0);
+                        if (!string.IsNullOrEmpty(vt))
+                            videoType = vt;
+                    }
+                }
+
+                if (flexCols.GetArrayLength() > 1 &&
+                    TryGetNested(flexCols[1], out var col1Text, "musicResponsiveListItemFlexColumnRenderer", "text"))
+                {
+                    ParseMusicMetaColumn(col1Text, out artist, out duration, out labelIsSong, out labelIsVideoOrPodcast);
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(videoId) || string.IsNullOrWhiteSpace(title))
+                return null;
+
+            bool isExplicitVideo = videoType.Equals("MUSIC_VIDEO_TYPE_OMV", StringComparison.OrdinalIgnoreCase) ||
+                                   videoType.Equals("MUSIC_VIDEO_TYPE_UGC", StringComparison.OrdinalIgnoreCase) ||
+                                   videoType.Equals("MUSIC_VIDEO_TYPE_PODCAST_EPISODE", StringComparison.OrdinalIgnoreCase);
+
+            bool isAtv = videoType.Equals("MUSIC_VIDEO_TYPE_ATV", StringComparison.OrdinalIgnoreCase) ||
+                         (!isExplicitVideo && (labelIsSong || (isSongsFiltered && !labelIsVideoOrPodcast)));
+
+            string thumb = ExtractBestMusicThumbnail(item, videoId);
+
+            string watchUrl = $"https://www.youtube.com/watch?v={videoId}";
+            return new YouTubeSearchCandidate(title, artist, watchUrl, thumb, duration, IsYouTubeMusic: isAtv);
+        }
+
+        private static void ParseMusicMetaColumn(
+            JsonElement colText,
+            out string artist,
+            out TimeSpan? duration,
+            out bool labelIsSong,
+            out bool labelIsVideoOrPodcast)
+        {
+            artist = string.Empty;
+            duration = null;
+            labelIsSong = false;
+            labelIsVideoOrPodcast = false;
+
+            var structuredArtists = new List<string>();
+            var channelFallbacks = new List<string>();
+
+            if (colText.TryGetProperty("runs", out var runs) && runs.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement run in runs.EnumerateArray())
+                {
+                    if (run.ValueKind != JsonValueKind.Object) continue;
+                    string runText = GetJsonStringSafe(run, "text").Trim();
+                    if (string.IsNullOrEmpty(runText)) continue;
+
+                    if (TryGetNested(run, out var pageCfg, "navigationEndpoint", "browseEndpoint", "browseEndpointContextSupportedConfigs", "browseEndpointContextMusicConfig"))
+                    {
+                        string pageType = GetJsonStringSafe(pageCfg, "pageType");
+                        if (pageType.Equals("MUSIC_PAGE_TYPE_ARTIST", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (!structuredArtists.Contains(runText, StringComparer.OrdinalIgnoreCase))
+                                structuredArtists.Add(runText);
+                        }
+                        else if (pageType.Equals("MUSIC_PAGE_TYPE_USER_CHANNEL", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (!channelFallbacks.Contains(runText, StringComparer.OrdinalIgnoreCase))
+                                channelFallbacks.Add(runText);
+                        }
+                    }
+                }
+            }
+
+            string metaLine = ExtractRunsOrSimpleTextFromObj(colText);
+            string[] segments = metaLine.Split('•', StringSplitOptions.RemoveEmptyEntries);
+            var cleanedSegs = new List<string>(segments.Length);
+            foreach (string seg in segments)
+            {
+                string t = seg.Trim();
+                if (!string.IsNullOrEmpty(t))
+                    cleanedSegs.Add(t);
+            }
+
+            for (int i = cleanedSegs.Count - 1; i >= 0; i--)
+            {
+                TimeSpan? d = ParseDurationText(cleanedSegs[i]);
+                if (d.HasValue)
+                {
+                    duration = d;
+                    cleanedSegs.RemoveAt(i);
+                    break;
+                }
+            }
+
+            if (cleanedSegs.Count > 1)
+            {
+                string firstLow = cleanedSegs[0].ToLowerInvariant();
+                if (firstLow is "song" or "single")
+                {
+                    labelIsSong = true;
+                    cleanedSegs.RemoveAt(0);
+                }
+                else if (firstLow is "video" or "episode" or "podcast")
+                {
+                    labelIsVideoOrPodcast = true;
+                    cleanedSegs.RemoveAt(0);
+                }
+                else if (firstLow is "ep" or "album")
+                {
+                    cleanedSegs.RemoveAt(0);
+                }
+            }
+
+            if (structuredArtists.Count > 0)
+            {
+                artist = string.Join(", ", structuredArtists);
+            }
+            else if (channelFallbacks.Count > 0)
+            {
+                artist = string.Join(", ", channelFallbacks);
+            }
+            else
+            {
+                foreach (string seg in cleanedSegs)
+                {
+                    string low = seg.ToLowerInvariant();
+                    if (low.EndsWith(" plays") || low.EndsWith(" play") || low.EndsWith(" views") || low.EndsWith(" view"))
+                        continue;
+                    if (seg.Length == 4 && int.TryParse(seg, out int yr) && yr >= 1900 && yr <= 2100)
+                        continue;
+                    artist = seg;
+                    break;
+                }
+            }
+        }
+
+        private static string ExtractBestMusicThumbnail(JsonElement container, string videoId)
+        {
+            string thumb = string.Empty;
+            if (TryGetNested(container, out var thArr, "thumbnail", "musicThumbnailRenderer", "thumbnail", "thumbnails") &&
+                thArr.ValueKind == JsonValueKind.Array)
+            {
+                long bestArea = -1;
+                foreach (JsonElement th in thArr.EnumerateArray())
+                {
+                    if (th.ValueKind != JsonValueKind.Object) continue;
+                    string u = GetJsonStringSafe(th, "url");
+                    if (string.IsNullOrWhiteSpace(u)) continue;
+                    long area = GetJsonInt64Safe(th, "width") * GetJsonInt64Safe(th, "height");
+                    if (area >= bestArea)
+                    {
+                        bestArea = area;
+                        thumb = u;
+                    }
+                }
+            }
+
+            return !string.IsNullOrWhiteSpace(thumb) ? thumb : $"https://i.ytimg.com/vi/{videoId}/hqdefault.jpg";
+        }
+
+        private static string GetMusicVideoType(JsonElement watchEndpoint)
+        {
+            if (TryGetNested(watchEndpoint, out var cfg, "watchEndpointMusicSupportedConfigs", "watchEndpointMusicConfig"))
+                return GetJsonStringSafe(cfg, "musicVideoType");
+            return string.Empty;
+        }
+
+        private static bool TryGetNested(JsonElement root, out JsonElement found, params string[] path)
+        {
+            JsonElement cur = root;
+            foreach (string seg in path)
+            {
+                if (cur.ValueKind != JsonValueKind.Object || !cur.TryGetProperty(seg, out cur))
+                {
+                    found = default;
+                    return false;
+                }
+            }
+            found = cur;
+            return true;
+        }
+
+        private static string ExtractRunsOrSimpleTextFromObj(JsonElement p)
+        {
+            if (p.ValueKind != JsonValueKind.Object) return string.Empty;
+            string simple = GetJsonStringSafe(p, "simpleText");
+            if (!string.IsNullOrWhiteSpace(simple)) return simple;
+
+            if (p.TryGetProperty("runs", out var runs) && runs.ValueKind == JsonValueKind.Array)
+            {
+                var sb = new StringBuilder();
+                foreach (JsonElement r in runs.EnumerateArray())
+                {
+                    if (r.ValueKind == JsonValueKind.Object)
+                        sb.Append(GetJsonStringSafe(r, "text"));
+                }
+                return sb.ToString().Trim();
+            }
+
+            return string.Empty;
         }
 
         public static async Task<(List<YouTubeSearchCandidate> Results, string Error)> SearchYouTubeViaWebHtml(
@@ -606,12 +1156,18 @@ namespace Ripify.Helpers
             return client;
         }
 
-        public static async Task<WaveformLoadResult> DownloadAndDecodePreview(
+        public static async Task<PreviewReadyResult> DownloadPreviewForPlaybackAsync(
             string videoUrl,
             AppSettings settings,
-            int peakBuckets = 220,
+            Action<string>? onWarning = null,
             CancellationToken ct = default)
         {
+            if (string.IsNullOrWhiteSpace(videoUrl))
+                throw new ArgumentException("Video URL is empty.", nameof(videoUrl));
+
+            if (TryGetCachedPreview(videoUrl, out PreviewReadyResult cached))
+                return cached;
+
             if (!File.Exists(YtDlpPath))
                 throw new FileNotFoundException("yt-dlp.exe is missing from the Ripify directory.", YtDlpPath);
 
@@ -621,49 +1177,67 @@ namespace Ripify.Helpers
 
             async Task<(int ExitCode, string Stderr)> RunPreviewDownload(bool forceFileFallback, bool bypassCookies)
             {
-                string cookieArgs = bypassCookies
-                    ? string.Empty
-                    : CookieHelper.BuildYtDlpCookieArgs(settings, forceFileFallback);
-                string jsArgs = BuildJsRuntimeArgs();
-
-                var psi = new ProcessStartInfo
+                var args = new List<string>
                 {
-                    FileName = YtDlpPath,
-                    Arguments = $"-f \"ba[abr<=128]/ba/bestaudio/b/best\" --no-playlist --no-check-certificate " +
-                                $"{jsArgs}" +
-                                $"--ffmpeg-location \"{FfmpegDir}\" " +
-                                $"{cookieArgs}-o \"{templatePath}\" \"{videoUrl}\"",
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true
+                    "-f", "ba[ext=m4a][abr<=128]/ba[abr<=128]/ba/bestaudio/b/best",
+                    "--no-playlist",
+                    "--no-progress",
+                    "--no-warnings",
+                    "--no-part",
+                    "--no-mtime",
+                    "--no-write-subs",
+                    "--no-write-thumbnail",
+                    "--concurrent-fragments", "4"
                 };
+                AppendJsRuntimeArgs(args);
+                args.Add("--ffmpeg-location");
+                args.Add(FfmpegDir);
+                if (!bypassCookies)
+                    CookieHelper.AppendYtDlpCookieArgs(args, settings, forceFileFallback);
+                args.Add("-o");
+                args.Add(templatePath);
+                args.Add("--");
+                args.Add(videoUrl);
 
-                using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Could not start yt-dlp.exe.");
-                using var reg = ct.Register(() =>
-                {
-                    try { if (!proc.HasExited) proc.Kill(true); } catch { }
-                });
+                ProcessResult r = await ProcessRunner.RunAsync(
+                    YtDlpPath,
+                    args,
+                    new ProcessRunOptions
+                    {
+                        CaptureStdout = false,
+                        CaptureStderr = true,
+                        Timeout = TimeSpan.FromMinutes(3)
+                    },
+                    ct).ConfigureAwait(false);
 
-                Task<string> errTask = proc.StandardError.ReadToEndAsync(ct);
-                await proc.WaitForExitAsync(ct);
-                return (proc.ExitCode, await errTask);
+                return r.TimedOut ? (-1, "Preview download timed out.") : (r.ExitCode, r.Stderr);
             }
 
             string? rawPreviewFile = null;
+            bool keepRawPreviewFile = false;
             try
             {
                 bool usedCookies = !string.IsNullOrEmpty(CookieHelper.BuildYtDlpCookieArgs(settings, false));
-                var res = await RunPreviewDownload(forceFileFallback: false, bypassCookies: false);
+                bool triedBrowser = CookieHelper.IsBrowserSource(settings.CookieSource) && !CookieHelper.IsUsingFileFallback(settings);
+                var res = await RunPreviewDownload(forceFileFallback: false, bypassCookies: false).ConfigureAwait(false);
 
-                if (res.ExitCode != 0 && CookieHelper.IsBrowserSource(settings.CookieSource) && CookieHelper.IsBrowserCookieFailure(res.Stderr))
+                if (res.ExitCode != 0 && triedBrowser && CookieHelper.IsBrowserCookieFailure(res.Stderr))
                 {
-                    res = await RunPreviewDownload(forceFileFallback: true, bypassCookies: false);
+                    if (File.Exists(CookieHelper.CookiesFilePath))
+                    {
+                        if (CookieHelper.MarkBrowserCookieFailed(settings.CookieSource))
+                        {
+                            string msg = $"Browser cookie read failed ({CookieHelper.GetDisplayLabel(settings.CookieSource)}); using cookies.txt for the rest of this session.";
+                            ExceptionHandler.LogMessage(msg);
+                            onWarning?.Invoke(msg);
+                        }
+                        res = await RunPreviewDownload(forceFileFallback: true, bypassCookies: false).ConfigureAwait(false);
+                    }
                 }
 
                 if (res.ExitCode != 0 && usedCookies && ShouldRetryWithoutCookies(res.Stderr))
                 {
-                    res = await RunPreviewDownload(forceFileFallback: false, bypassCookies: true);
+                    res = await RunPreviewDownload(forceFileFallback: false, bypassCookies: true).ConfigureAwait(false);
                 }
 
                 if (res.ExitCode != 0)
@@ -673,19 +1247,124 @@ namespace Ripify.Helpers
                     throw new InvalidOperationException(lastErr);
                 }
 
-                rawPreviewFile = Directory.GetFiles(PreviewCacheDir, $"qprev_{tokenId}.*").FirstOrDefault();
+                rawPreviewFile = Directory.GetFiles(PreviewCacheDir, $"qprev_{tokenId}.*")
+                    .FirstOrDefault(f => !f.EndsWith(".part", StringComparison.OrdinalIgnoreCase) &&
+                                         !f.EndsWith(".ytdl", StringComparison.OrdinalIgnoreCase));
                 if (string.IsNullOrEmpty(rawPreviewFile) || !File.Exists(rawPreviewFile))
                     throw new FileNotFoundException("Preview audio file was not created.");
 
-                return await DecodeForStudio(rawPreviewFile, peakBuckets, ct);
+                string rawExt = Path.GetExtension(rawPreviewFile).ToLowerInvariant();
+                if (rawExt is ".m4a" or ".mp3" or ".wav" or ".aac")
+                {
+                    keepRawPreviewFile = true;
+                    StoreCachedPreview(videoUrl, rawPreviewFile);
+                    return new PreviewReadyResult(rawPreviewFile, 0, null, IsFromCache: false);
+                }
+
+                string wavPath = await DecodeToTempWavAsync(rawPreviewFile, ct).ConfigureAwait(false);
+                StoreCachedPreview(videoUrl, wavPath);
+                return new PreviewReadyResult(wavPath, 0, null, IsFromCache: false);
             }
             finally
             {
-                if (!string.IsNullOrEmpty(rawPreviewFile))
+                try
                 {
-                    try { if (File.Exists(rawPreviewFile)) File.Delete(rawPreviewFile); } catch { }
+                    foreach (string leftover in Directory.GetFiles(PreviewCacheDir, $"qprev_{tokenId}.*"))
+                    {
+                        if (keepRawPreviewFile &&
+                            !string.IsNullOrEmpty(rawPreviewFile) &&
+                            leftover.Equals(rawPreviewFile, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        try { File.Delete(leftover); } catch { }
+                    }
                 }
+                catch { }
             }
+        }
+
+        public static async Task<string> DecodeToTempWavAsync(string inputPath, CancellationToken ct = default)
+        {
+            if (!File.Exists(inputPath))
+                throw new FileNotFoundException("Audio file not found.", inputPath);
+            if (!File.Exists(FfmpegPath))
+                throw new FileNotFoundException("ffmpeg.exe is missing from the Ripify directory.", FfmpegPath);
+
+            Directory.CreateDirectory(PreviewCacheDir);
+            string tempWav = Path.Combine(PreviewCacheDir, $"preview_{Guid.NewGuid():N}.wav");
+
+            try
+            {
+                ProcessResult res = await ProcessRunner.RunAsync(
+                    FfmpegPath,
+                    new[] { "-y", "-v", "error", "-i", inputPath, "-vn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", "-map_metadata", "-1", tempWav },
+                    new ProcessRunOptions
+                    {
+                        CaptureStderr = true,
+                        Timeout = TimeSpan.FromMinutes(5)
+                    },
+                    ct).ConfigureAwait(false);
+
+                if (res.TimedOut)
+                    throw new InvalidOperationException("FFmpeg timed out decoding this audio file.");
+
+                if (res.ExitCode != 0 || !File.Exists(tempWav))
+                    throw new InvalidOperationException(string.IsNullOrWhiteSpace(res.Stderr) ? "FFmpeg could not decode this audio file." : res.Stderr.Trim());
+
+                ct.ThrowIfCancellationRequested();
+                return tempWav;
+            }
+            catch
+            {
+                try { if (File.Exists(tempWav)) File.Delete(tempWav); } catch { }
+                throw;
+            }
+        }
+
+        public static async Task<PreviewReadyResult> DecodeLocalPreviewAsync(string localPath, CancellationToken ct = default)
+        {
+            string cacheKey = $"local|{localPath}";
+            if (TryGetCachedPreview(cacheKey, out PreviewReadyResult cached))
+                return cached;
+
+            string wavPath = await DecodeToTempWavAsync(localPath, ct).ConfigureAwait(false);
+            StoreCachedPreview(cacheKey, wavPath);
+            return new PreviewReadyResult(wavPath, 0, null, IsFromCache: false);
+        }
+
+        public static Task<(float[] Peaks, double DurationSeconds)> ComputeWaveformPeaksAsync(
+            string filePath,
+            int peakBuckets = 220,
+            CancellationToken ct = default)
+        {
+            return Task.Run(() =>
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!File.Exists(filePath))
+                    return (Array.Empty<float>(), 0.0);
+
+                string ext = Path.GetExtension(filePath).ToLowerInvariant();
+                if (ext == ".wav")
+                    return ReadWavPeaks(filePath, peakBuckets);
+
+                return ReadAudioPeaksWithNAudio(filePath, peakBuckets, ct);
+            }, ct);
+        }
+
+        public static async Task<WaveformLoadResult> DownloadAndDecodePreview(
+            string videoUrl,
+            AppSettings settings,
+            int peakBuckets = 220,
+            CancellationToken ct = default)
+        {
+            PreviewReadyResult ready = await DownloadPreviewForPlaybackAsync(videoUrl, settings, null, ct).ConfigureAwait(false);
+            if (ready.CachedPeaks is { Length: > 0 } && ready.DurationSeconds > 0)
+                return new WaveformLoadResult(ready.FilePath, ready.CachedPeaks, ready.DurationSeconds);
+
+            var (peaks, duration) = await ComputeWaveformPeaksAsync(ready.FilePath, peakBuckets, ct).ConfigureAwait(false);
+            UpdateCachedPreviewPeaks(videoUrl, peaks, duration);
+            return new WaveformLoadResult(ready.FilePath, peaks, duration);
         }
 
         public static async Task<WaveformLoadResult> DecodeForStudio(string inputPath, int peakBuckets = 480, CancellationToken ct = default)
@@ -698,33 +1377,33 @@ namespace Ripify.Helpers
             Directory.CreateDirectory(PreviewCacheDir);
             string tempWav = Path.Combine(PreviewCacheDir, $"preview_{Guid.NewGuid():N}.wav");
 
-            var psi = new ProcessStartInfo
+            try
             {
-                FileName = FfmpegPath,
-                Arguments = $"-y -v error -i \"{inputPath}\" -vn -ac 2 -ar 44100 -c:a pcm_s16le -map_metadata -1 \"{tempWav}\"",
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
+                ProcessResult res = await ProcessRunner.RunAsync(
+                    FfmpegPath,
+                    new[] { "-y", "-v", "error", "-i", inputPath, "-vn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", "-map_metadata", "-1", tempWav },
+                    new ProcessRunOptions
+                    {
+                        CaptureStderr = true,
+                        Timeout = TimeSpan.FromMinutes(5)
+                    },
+                    ct).ConfigureAwait(false);
 
-            using var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start ffmpeg.exe.");
-            using var reg = ct.Register(() =>
-            {
-                try { if (!process.HasExited) process.Kill(true); } catch { }
-            });
+                if (res.TimedOut)
+                    throw new InvalidOperationException("FFmpeg timed out decoding this audio file.");
 
-            string stderr = await process.StandardError.ReadToEndAsync(ct);
-            await process.WaitForExitAsync(ct);
+                if (res.ExitCode != 0 || !File.Exists(tempWav))
+                    throw new InvalidOperationException(string.IsNullOrWhiteSpace(res.Stderr) ? "FFmpeg could not decode this audio file." : res.Stderr.Trim());
 
-            if (process.ExitCode != 0 || !File.Exists(tempWav))
+                (float[] peaks, double durationSec) = await Task.Run(() => ReadWavPeaks(tempWav, peakBuckets), ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                return new WaveformLoadResult(tempWav, peaks, durationSec);
+            }
+            catch
             {
                 try { if (File.Exists(tempWav)) File.Delete(tempWav); } catch { }
-                throw new InvalidOperationException(string.IsNullOrWhiteSpace(stderr) ? "FFmpeg could not decode this audio file." : stderr.Trim());
+                throw;
             }
-
-            (float[] peaks, double durationSec) = await Task.Run(() => ReadWavPeaks(tempWav, peakBuckets), ct);
-            return new WaveformLoadResult(tempWav, peaks, durationSec);
         }
 
         public static async Task<WaveformLoadResult> RenderStudioFilterPreview(
@@ -751,20 +1430,62 @@ namespace Ripify.Helpers
             double clipEnd = (hasTrim && opts.TrimEndSeconds > clipStart + 0.1) ? opts.TrimEndSeconds : duration;
             double clipLen = Math.Max(0.2, clipEnd - clipStart);
 
+            List<string> filters = BuildFilterChain(opts, clipLen);
+
+            var args = new List<string> { "-y", "-v", "error" };
+            if (hasTrim)
+            {
+                args.Add("-ss");
+                args.Add(clipStart.ToString("F3", CultureInfo.InvariantCulture));
+                if (clipEnd > clipStart + 0.1)
+                {
+                    args.Add("-to");
+                    args.Add(clipEnd.ToString("F3", CultureInfo.InvariantCulture));
+                }
+            }
+
+            args.Add("-i");
+            args.Add(opts.InputPath);
+            args.Add("-vn");
+            if (filters.Count > 0)
+            {
+                args.Add("-af");
+                args.Add(string.Join(",", filters));
+            }
+            args.AddRange(new[] { "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", "-map_metadata", "-1", tempWav });
+
+            try
+            {
+                ProcessResult res = await ProcessRunner.RunAsync(
+                    FfmpegPath,
+                    args,
+                    new ProcessRunOptions
+                    {
+                        CaptureStderr = true,
+                        Timeout = TimeSpan.FromMinutes(10)
+                    },
+                    ct).ConfigureAwait(false);
+
+                if (res.TimedOut)
+                    throw new InvalidOperationException("FFmpeg timed out rendering filter preview.");
+
+                if (res.ExitCode != 0 || !File.Exists(tempWav))
+                    throw new InvalidOperationException(string.IsNullOrWhiteSpace(res.Stderr) ? "FFmpeg could not render filter preview." : res.Stderr.Trim());
+
+                (float[] peaks, double outDuration) = await Task.Run(() => ReadWavPeaks(tempWav, peakBuckets), ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                return new WaveformLoadResult(tempWav, peaks, outDuration);
+            }
+            catch
+            {
+                try { if (File.Exists(tempWav)) File.Delete(tempWav); } catch { }
+                throw;
+            }
+        }
+
+        private static List<string> BuildFilterChain(AudioProcessOptions opts, double clipLen, string? loudnormOverride = null)
+        {
             var filters = new List<string>();
-
-            if (opts.FadeInSeconds > 0.05)
-            {
-                double fi = Math.Min(opts.FadeInSeconds, clipLen * 0.45);
-                filters.Add($"afade=t=in:st=0:d={fi.ToString("F3", CultureInfo.InvariantCulture)}");
-            }
-
-            if (opts.FadeOutSeconds > 0.05 && clipLen > 0.5)
-            {
-                double fo = Math.Min(opts.FadeOutSeconds, clipLen * 0.45);
-                double fadeStart = Math.Max(0, clipLen - fo);
-                filters.Add($"afade=t=out:st={fadeStart.ToString("F3", CultureInfo.InvariantCulture)}:d={fo.ToString("F3", CultureInfo.InvariantCulture)}");
-            }
 
             if (opts.TrimSilence)
             {
@@ -776,53 +1497,108 @@ namespace Ripify.Helpers
                 filters.Add(fxFilter);
 
             if (opts.NormalizeLoudness)
-                filters.Add("loudnorm=I=-14:TP=-1.5:LRA=11");
+                filters.Add(!string.IsNullOrWhiteSpace(loudnormOverride) ? loudnormOverride : "loudnorm=I=-14:TP=-1.5:LRA=11");
 
-            var args = new StringBuilder("-y -v error ");
-            if (hasTrim)
+            double speedFactor = AudioFxPresetStore.GetSpeedFactor(opts.FxPreset);
+            double effectiveLen = clipLen > 0 ? clipLen / speedFactor : 0;
+            bool lengthChangedDynamically = opts.TrimSilence || Math.Abs(speedFactor - 1.0) > 0.001;
+
+            if (opts.FadeInSeconds > 0.05)
             {
-                args.Append($"-ss {clipStart.ToString("F3", CultureInfo.InvariantCulture)} ");
-                if (clipEnd > clipStart + 0.1)
-                    args.Append($"-to {clipEnd.ToString("F3", CultureInfo.InvariantCulture)} ");
+                double fi = effectiveLen > 0.5 ? Math.Min(opts.FadeInSeconds, effectiveLen * 0.45) : opts.FadeInSeconds;
+                filters.Add($"afade=t=in:st=0:d={fi.ToString("F3", CultureInfo.InvariantCulture)}");
             }
 
-            args.Append($"-i \"{opts.InputPath}\" -vn ");
-            if (filters.Count > 0)
-                args.Append($"-af \"{string.Join(",", filters)}\" ");
-            args.Append($"-ac 2 -ar 44100 -c:a pcm_s16le -map_metadata -1 \"{tempWav}\"");
-
-            var psi = new ProcessStartInfo
+            if (opts.FadeOutSeconds > 0.05 && (effectiveLen <= 0 || effectiveLen > 0.5))
             {
-                FileName = FfmpegPath,
-                Arguments = args.ToString(),
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
+                double fo = effectiveLen > 0.5 ? Math.Min(opts.FadeOutSeconds, effectiveLen * 0.45) : opts.FadeOutSeconds;
+                string foStr = fo.ToString("F3", CultureInfo.InvariantCulture);
 
-            using var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start ffmpeg.exe.");
-            using var reg = ct.Register(() =>
-            {
-                try { if (!process.HasExited) process.Kill(true); } catch { }
-            });
-
-            string stderr = await process.StandardError.ReadToEndAsync(ct);
-            await process.WaitForExitAsync(ct);
-
-            if (process.ExitCode != 0 || !File.Exists(tempWav))
-            {
-                try { if (File.Exists(tempWav)) File.Delete(tempWav); } catch { }
-                throw new InvalidOperationException(string.IsNullOrWhiteSpace(stderr) ? "FFmpeg could not render filter preview." : stderr.Trim());
+                if (lengthChangedDynamically && clipLen <= 1200)
+                {
+                    filters.Add($"areverse,afade=t=in:st=0:d={foStr},areverse");
+                }
+                else if (effectiveLen > 0.5)
+                {
+                    double fadeStart = Math.Max(0, effectiveLen - fo);
+                    filters.Add($"afade=t=out:st={fadeStart.ToString("F3", CultureInfo.InvariantCulture)}:d={foStr}");
+                }
             }
 
-            (float[] peaks, double outDuration) = await Task.Run(() => ReadWavPeaks(tempWav, peakBuckets), ct);
-            return new WaveformLoadResult(tempWav, peaks, outDuration);
+            return filters;
+        }
+
+        private static (float[] Peaks, double DurationSeconds) ReadAudioPeaksWithNAudio(
+            string filePath,
+            int bucketCount,
+            CancellationToken ct)
+        {
+            using var reader = new AudioFileReader(filePath);
+            int channels = Math.Max(1, reader.WaveFormat.Channels);
+            int sampleRate = Math.Max(8000, reader.WaveFormat.SampleRate);
+            double totalSeconds = reader.TotalTime.TotalSeconds;
+            if (totalSeconds <= 0.05)
+                return (Array.Empty<float>(), 0);
+
+            long totalFrames = Math.Max(1, (long)Math.Round(totalSeconds * sampleRate));
+            int safeBuckets = Math.Clamp(bucketCount, 64, 1200);
+            float[] peaks = new float[safeBuckets];
+            long framesPerBucket = Math.Max(1, totalFrames / safeBuckets);
+
+            int bufLen = 16384 - (16384 % channels);
+            if (bufLen < channels) bufLen = channels * 1024;
+            float[] buffer = ArrayPool<float>.Shared.Rent(bufLen);
+            ISampleProvider sampleProvider = reader;
+
+            try
+            {
+                int bucket = 0;
+                long framesInBucket = 0;
+                float bucketMax = 0f;
+                int samplesRead;
+
+                while ((samplesRead = sampleProvider.Read(buffer.AsSpan(0, bufLen))) > 0)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    int frames = samplesRead / channels;
+                    int idx = 0;
+
+                    for (int f = 0; f < frames; f++)
+                    {
+                        float frameMax = 0f;
+                        for (int c = 0; c < channels; c++)
+                        {
+                            float v = MathF.Abs(buffer[idx++]);
+                            if (v > frameMax) frameMax = v;
+                        }
+
+                        if (frameMax > bucketMax) bucketMax = frameMax;
+                        framesInBucket++;
+
+                        if (framesInBucket >= framesPerBucket && bucket < safeBuckets - 1)
+                        {
+                            peaks[bucket] = Math.Clamp(bucketMax, 0f, 1f);
+                            bucket++;
+                            framesInBucket = 0;
+                            bucketMax = 0f;
+                        }
+                    }
+                }
+
+                if (bucket < safeBuckets)
+                    peaks[bucket] = Math.Clamp(bucketMax, 0f, 1f);
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(buffer);
+            }
+
+            return (peaks, totalSeconds);
         }
 
         private static (float[] Peaks, double DurationSeconds) ReadWavPeaks(string wavPath, int bucketCount)
         {
-            using var fs = new FileStream(wavPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var fs = new FileStream(wavPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536, FileOptions.SequentialScan);
             using var br = new BinaryReader(fs);
 
             if (fs.Length < 44) return (Array.Empty<float>(), 0);
@@ -864,7 +1640,8 @@ namespace Ripify.Helpers
             if (dataStart < 0 || dataLength <= 0)
                 return (Array.Empty<float>(), 0);
 
-            int bytesPerFrame = channels * (bitsPerSample / 8);
+            int bytesPerSample = bitsPerSample / 8;
+            int bytesPerFrame = channels * bytesPerSample;
             if (bytesPerFrame <= 0) return (Array.Empty<float>(), 0);
 
             long totalFrames = dataLength / bytesPerFrame;
@@ -872,43 +1649,107 @@ namespace Ripify.Helpers
 
             int safeBuckets = Math.Clamp(bucketCount, 64, 1200);
             float[] peaks = new float[safeBuckets];
+            int[] maxInts = new int[safeBuckets];
             long framesPerBucket = Math.Max(1, totalFrames / safeBuckets);
 
-            byte[] buffer = new byte[65536 - (65536 % bytesPerFrame)];
+            int chunkBytes = 131072 - (131072 % bytesPerFrame);
+            if (chunkBytes < bytesPerFrame) chunkBytes = bytesPerFrame * 1024;
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(chunkBytes);
             fs.Position = dataStart;
 
-            long framesProcessed = 0;
-            long remainingBytes = dataLength;
-
-            while (remainingBytes > 0)
+            try
             {
-                int toRead = (int)Math.Min(buffer.Length, remainingBytes);
-                int read = fs.Read(buffer, 0, toRead);
-                if (read <= 0) break;
+                int bucket = 0;
+                long framesInBucket = 0;
+                int bucketMax = 0;
+                long remainingBytes = dataLength;
 
-                int framesInChunk = read / bytesPerFrame;
-                for (int f = 0; f < framesInChunk; f++)
+                while (remainingBytes > 0)
                 {
-                    int offset = f * bytesPerFrame;
-                    int bucket = (int)Math.Min(safeBuckets - 1, framesProcessed / framesPerBucket);
+                    int toRead = (int)Math.Min(chunkBytes, remainingBytes);
+                    int read = fs.Read(buffer, 0, toRead);
+                    if (read <= 0) break;
 
-                    short sampleL = BitConverter.ToInt16(buffer, offset);
-                    float absVal = Math.Abs(sampleL == short.MinValue ? 32767 : sampleL) / 32767f;
+                    int framesInChunk = read / bytesPerFrame;
 
-                    if (channels >= 2)
+                    if (bitsPerSample == 16)
                     {
-                        short sampleR = BitConverter.ToInt16(buffer, offset + 2);
-                        float absR = Math.Abs(sampleR == short.MinValue ? 32767 : sampleR) / 32767f;
-                        if (absR > absVal) absVal = absR;
+                        ReadOnlySpan<short> samples = MemoryMarshal.Cast<byte, short>(buffer.AsSpan(0, framesInChunk * bytesPerFrame));
+                        if (channels == 2)
+                        {
+                            for (int i = 0; i < samples.Length; i += 2)
+                            {
+                                int l = samples[i];
+                                if (l < 0) l = -l;
+                                int r = samples[i + 1];
+                                if (r < 0) r = -r;
+                                int m = l >= r ? l : r;
+                                if (m > bucketMax) bucketMax = m;
+
+                                if (++framesInBucket >= framesPerBucket && bucket < safeBuckets - 1)
+                                {
+                                    maxInts[bucket++] = bucketMax;
+                                    framesInBucket = 0;
+                                    bucketMax = 0;
+                                }
+                            }
+                        }
+                        else if (channels == 1)
+                        {
+                            for (int i = 0; i < samples.Length; i++)
+                            {
+                                int s = samples[i];
+                                if (s < 0) s = -s;
+                                if (s > bucketMax) bucketMax = s;
+
+                                if (++framesInBucket >= framesPerBucket && bucket < safeBuckets - 1)
+                                {
+                                    maxInts[bucket++] = bucketMax;
+                                    framesInBucket = 0;
+                                    bucketMax = 0;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            int idx = 0;
+                            for (int f = 0; f < framesInChunk; f++)
+                            {
+                                int m = 0;
+                                for (int c = 0; c < channels; c++)
+                                {
+                                    int s = samples[idx++];
+                                    if (s < 0) s = -s;
+                                    if (s > m) m = s;
+                                }
+                                if (m > bucketMax) bucketMax = m;
+
+                                if (++framesInBucket >= framesPerBucket && bucket < safeBuckets - 1)
+                                {
+                                    maxInts[bucket++] = bucketMax;
+                                    framesInBucket = 0;
+                                    bucketMax = 0;
+                                }
+                            }
+                        }
                     }
 
-                    if (absVal > peaks[bucket])
-                        peaks[bucket] = absVal;
-
-                    framesProcessed++;
+                    remainingBytes -= read;
                 }
 
-                remainingBytes -= read;
+                if (bucket < safeBuckets)
+                    maxInts[bucket] = bucketMax;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+
+            const float invScale = 1f / 32767f;
+            for (int i = 0; i < safeBuckets; i++)
+            {
+                int v = maxInts[i];
+                peaks[i] = v >= 32767 ? 1f : v * invScale;
             }
 
             return (peaks, durationSec);
@@ -939,87 +1780,80 @@ namespace Ripify.Helpers
             double clipEnd = (hasTrim && opts.TrimEndSeconds > clipStart + 0.1) ? opts.TrimEndSeconds : duration;
             double clipLen = Math.Max(0.2, clipEnd - clipStart);
 
-            var filters = new List<string>();
-
-            if (opts.FadeInSeconds > 0.05)
+            string? twoPassLoudnormFilter = null;
+            if (opts.NormalizeLoudness && opts.TwoPassLoudnorm)
             {
-                double fi = Math.Min(opts.FadeInSeconds, clipLen * 0.45);
-                filters.Add($"afade=t=in:st=0:d={fi.ToString("F3", CultureInfo.InvariantCulture)}");
+                twoPassLoudnormFilter = await MeasureLoudnessPassAsync(opts, hasTrim, clipStart, clipEnd, ct).ConfigureAwait(false);
             }
 
-            if (opts.FadeOutSeconds > 0.05 && clipLen > 0.5)
-            {
-                double fo = Math.Min(opts.FadeOutSeconds, clipLen * 0.45);
-                double fadeStart = Math.Max(0, clipLen - fo);
-                filters.Add($"afade=t=out:st={fadeStart.ToString("F3", CultureInfo.InvariantCulture)}:d={fo.ToString("F3", CultureInfo.InvariantCulture)}");
-            }
-
-            if (opts.TrimSilence)
-            {
-                filters.Add("silenceremove=start_periods=1:start_silence=0.1:start_threshold=-50dB,areverse,silenceremove=start_periods=1:start_silence=0.1:start_threshold=-50dB,areverse");
-            }
-
-            string fxFilter = GetFxFilter(opts.FxPreset);
-            if (!string.IsNullOrEmpty(fxFilter))
-                filters.Add(fxFilter);
-
-            if (opts.NormalizeLoudness)
-                filters.Add("loudnorm=I=-14:TP=-1.5:LRA=11");
+            List<string> filters = BuildFilterChain(opts, clipLen, twoPassLoudnormFilter);
 
             bool canStreamCopy = filters.Count == 0 && inExt.Equals(outExt, StringComparison.OrdinalIgnoreCase);
 
             string tempOut = Path.Combine(outDir, $".ripify_tmp_{Guid.NewGuid():N}.{outExt}");
-            var args = new StringBuilder("-y -v error ");
+            var args = new List<string> { "-y", "-v", "error" };
 
             if (hasTrim)
             {
-                args.Append($"-ss {clipStart.ToString("F3", CultureInfo.InvariantCulture)} ");
+                args.Add("-ss");
+                args.Add(clipStart.ToString("F3", CultureInfo.InvariantCulture));
                 if (clipEnd > clipStart + 0.1)
-                    args.Append($"-to {clipEnd.ToString("F3", CultureInfo.InvariantCulture)} ");
+                {
+                    args.Add("-to");
+                    args.Add(clipEnd.ToString("F3", CultureInfo.InvariantCulture));
+                }
             }
 
-            args.Append($"-i \"{opts.InputPath}\" -vn ");
+            args.Add("-i");
+            args.Add(opts.InputPath);
+            args.Add("-vn");
 
             if (!opts.PreserveTags)
-                args.Append("-map_metadata -1 ");
+            {
+                args.Add("-map_metadata");
+                args.Add("-1");
+            }
 
             if (canStreamCopy)
             {
-                args.Append("-c:a copy ");
+                args.Add("-c:a");
+                args.Add("copy");
             }
             else
             {
                 if (filters.Count > 0)
-                    args.Append($"-af \"{string.Join(",", filters)}\" ");
+                {
+                    args.Add("-af");
+                    args.Add(string.Join(",", filters));
+                }
 
-                args.Append(GetCodecArgs(outExt, opts.Bitrate));
-                args.Append(' ');
+                args.AddRange(GetCodecArgs(outExt, opts.Bitrate).Split(' ', StringSplitOptions.RemoveEmptyEntries));
             }
 
-            args.Append($"\"{tempOut}\"");
+            args.Add(tempOut);
 
             try
             {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = FfmpegPath,
-                    Arguments = args.ToString(),
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true
-                };
+                ProcessResult res = await ProcessRunner.RunAsync(
+                    FfmpegPath,
+                    args,
+                    new ProcessRunOptions
+                    {
+                        CaptureStderr = true,
+                        Timeout = TimeSpan.FromMinutes(15)
+                    },
+                    ct).ConfigureAwait(false);
 
-                using var p = Process.Start(psi);
-                if (p == null) return (false, "Could not launch ffmpeg.exe.");
-
-                string stderr = await p.StandardError.ReadToEndAsync(ct);
-                await p.WaitForExitAsync(ct);
-
-                if (p.ExitCode != 0 || !File.Exists(tempOut) || new FileInfo(tempOut).Length == 0)
+                if (res.TimedOut)
                 {
                     try { if (File.Exists(tempOut)) File.Delete(tempOut); } catch { }
-                    return (false, string.IsNullOrWhiteSpace(stderr) ? $"FFmpeg failed (exit {p.ExitCode})." : stderr.Trim());
+                    return (false, "FFmpeg timed out while processing audio.");
+                }
+
+                if (res.ExitCode != 0 || !File.Exists(tempOut) || new FileInfo(tempOut).Length == 0)
+                {
+                    try { if (File.Exists(tempOut)) File.Delete(tempOut); } catch { }
+                    return (false, string.IsNullOrWhiteSpace(res.Stderr) ? $"FFmpeg failed (exit {res.ExitCode})." : res.Stderr.Trim());
                 }
 
                 File.Move(tempOut, opts.OutputPath, overwrite: true);
@@ -1035,7 +1869,10 @@ namespace Ripify.Helpers
                             savedTags.Album,
                             savedTags.CoverArtBytes,
                             savedTags.TrackNumber,
-                            savedTags.Genre);
+                            savedTags.Genre,
+                            year: savedTags.Year,
+                            discNumber: savedTags.DiscNumber,
+                            lyrics: savedTags.Lyrics);
                     }
                     catch { }
                 }
@@ -1051,6 +1888,92 @@ namespace Ripify.Helpers
             {
                 try { if (File.Exists(tempOut)) File.Delete(tempOut); } catch { }
                 return (false, ex.Message);
+            }
+        }
+
+        private static async Task<string?> MeasureLoudnessPassAsync(
+            AudioProcessOptions opts,
+            bool hasTrim,
+            double clipStart,
+            double clipEnd,
+            CancellationToken ct)
+        {
+            var preFilters = new List<string>();
+            if (opts.TrimSilence)
+            {
+                preFilters.Add("silenceremove=start_periods=1:start_silence=0.1:start_threshold=-50dB,areverse,silenceremove=start_periods=1:start_silence=0.1:start_threshold=-50dB,areverse");
+            }
+            string fxFilter = GetFxFilter(opts.FxPreset);
+            if (!string.IsNullOrEmpty(fxFilter))
+                preFilters.Add(fxFilter);
+            preFilters.Add("loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json");
+
+            var args = new List<string> { "-y", "-hide_banner", "-v", "info" };
+            if (hasTrim)
+            {
+                args.Add("-ss");
+                args.Add(clipStart.ToString("F3", CultureInfo.InvariantCulture));
+                if (clipEnd > clipStart + 0.1)
+                {
+                    args.Add("-to");
+                    args.Add(clipEnd.ToString("F3", CultureInfo.InvariantCulture));
+                }
+            }
+            args.AddRange(new[] { "-i", opts.InputPath, "-vn", "-af", string.Join(",", preFilters), "-f", "null", "NUL" });
+
+            try
+            {
+                ProcessResult res = await ProcessRunner.RunAsync(
+                    FfmpegPath,
+                    args,
+                    new ProcessRunOptions
+                    {
+                        CaptureStderr = true,
+                        Timeout = TimeSpan.FromMinutes(10)
+                    },
+                    ct).ConfigureAwait(false);
+
+                if (res.TimedOut || string.IsNullOrWhiteSpace(res.Stderr))
+                    return null;
+
+                int end = res.Stderr.LastIndexOf('}');
+                if (end < 0) return null;
+                int start = res.Stderr.LastIndexOf('{', end);
+                if (start < 0 || end <= start) return null;
+
+                string json = res.Stderr.Substring(start, end - start + 1);
+                using JsonDocument doc = JsonDocument.Parse(json);
+                JsonElement root = doc.RootElement;
+
+                static bool TryReadFinite(JsonElement obj, string prop, out double val)
+                {
+                    val = 0;
+                    if (!obj.TryGetProperty(prop, out var p)) return false;
+                    string? raw = p.ValueKind == JsonValueKind.String ? p.GetString() : p.GetRawText();
+                    return !string.IsNullOrWhiteSpace(raw) &&
+                           double.TryParse(raw.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out val) &&
+                           double.IsFinite(val);
+                }
+
+                if (!TryReadFinite(root, "input_i", out double mI) ||
+                    !TryReadFinite(root, "input_lra", out double mLra) ||
+                    !TryReadFinite(root, "input_tp", out double mTp) ||
+                    !TryReadFinite(root, "input_thresh", out double mThresh) ||
+                    !TryReadFinite(root, "target_offset", out double mOffset))
+                {
+                    return null;
+                }
+
+                return string.Create(CultureInfo.InvariantCulture,
+                    $"loudnorm=I=-14:TP=-1.5:LRA=11:measured_I={mI:F2}:measured_LRA={mLra:F2}:measured_TP={mTp:F2}:measured_thresh={mThresh:F2}:offset={mOffset:F2}:linear=true");
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                return null;
             }
         }
 
@@ -1073,6 +1996,7 @@ namespace Ripify.Helpers
                 TrimEndSeconds = endSeconds,
                 TotalDurationSeconds = totalDurationSeconds,
                 NormalizeLoudness = settings.AutoNormalize,
+                TwoPassLoudnorm = settings.TwoPassLoudnorm,
                 TrimSilence = settings.AutoTrimSilence,
                 PreserveTags = false
             }, ct);
@@ -1083,16 +2007,27 @@ namespace Ripify.Helpers
             AppSettings settings,
             CancellationToken ct = default)
         {
-            if (!settings.AutoNormalize && !settings.AutoTrimSilence)
+            return ApplyPostDownloadProcessing(filePath, filePath, settings, ct);
+        }
+
+        public static Task<(bool Success, string Error)> ApplyPostDownloadProcessing(
+            string inputPath,
+            string outputPath,
+            AppSettings settings,
+            CancellationToken ct = default)
+        {
+            bool sameFile = inputPath.Equals(outputPath, StringComparison.OrdinalIgnoreCase);
+            if (sameFile && !settings.AutoNormalize && !settings.AutoTrimSilence)
                 return Task.FromResult((true, string.Empty));
 
             return ProcessAudio(new AudioProcessOptions
             {
-                InputPath = filePath,
-                OutputPath = filePath,
+                InputPath = inputPath,
+                OutputPath = outputPath,
                 OutputFormat = settings.FileExtension,
                 Bitrate = settings.AudioBitrate,
                 NormalizeLoudness = settings.AutoNormalize,
+                TwoPassLoudnorm = settings.TwoPassLoudnorm,
                 TrimSilence = settings.AutoTrimSilence,
                 PreserveTags = false
             }, ct);
@@ -1120,133 +2055,285 @@ namespace Ripify.Helpers
             };
         }
 
-        private static string GetFxFilter(string? preset) => (preset ?? "None") switch
-        {
-            "Bass Boost" => "bass=g=6:f=90:w=0.6,acompressor=threshold=-12dB:ratio=2:attack=20:release=250",
-            "Vocal Clarity" => "highpass=f=80,equalizer=f=3000:t=q:w=1.2:g=3.5,equalizer=f=250:t=q:w=1.0:g=-2",
-            "Slowed + Reverb" => "aresample=44100,asetrate=44100*0.86,aresample=44100,aecho=0.8:0.88:55|85:0.35|0.25",
-            "Nightcore" => "aresample=44100,asetrate=44100*1.20,aresample=44100",
-            "Warm Vinyl" => "lowpass=f=13500,bass=g=3:f=120:w=0.8,treble=g=-2:f=8000",
-            _ => string.Empty
-        };
+        private static string GetFxFilter(string? preset) => AudioFxPresetStore.GetFilterString(preset);
     }
 
     public sealed class StudioAudioPlayer : IDisposable
     {
-        [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
-        private static extern int mciSendString(string command, StringBuilder? returnValue, int returnLength, nint winHandle);
-
-        private readonly string _alias = $"RipDeck_{Guid.NewGuid():N}"[..16];
-        private string? _loadedWavPath;
+        private readonly object _lock = new();
+        private WaveOut? _output;
+        private AudioFileReader? _reader;
+        private string? _loadedPath;
+        private bool _deleteOnClose = true;
         private int _volumePercent = 85;
-        private bool _isOpen;
+        private bool _disposed;
 
-        public bool IsLoaded => _isOpen;
-        public int VolumePercent => _volumePercent;
-        public bool IsPlaying => _isOpen && GetMode().Equals("playing", StringComparison.OrdinalIgnoreCase);
-        public bool IsPaused => _isOpen && GetMode().Equals("paused", StringComparison.OrdinalIgnoreCase);
-
-        public void Load(string wavPath)
+        public bool IsLoaded
         {
-            Close();
-            if (string.IsNullOrWhiteSpace(wavPath) || !File.Exists(wavPath))
-                return;
+            get { lock (_lock) { return _output != null && _reader != null; } }
+        }
 
-            _loadedWavPath = wavPath;
+        public int VolumePercent
+        {
+            get { lock (_lock) { return _volumePercent; } }
+        }
 
-            int rc = Send($"open \"{wavPath}\" type mpegvideo alias {_alias}");
-            if (rc != 0)
-                rc = Send($"open \"{wavPath}\" type waveaudio alias {_alias}");
+        public string? LastError
+        {
+            get { lock (_lock) { return _lastError; } }
+        }
+        private string? _lastError;
 
-            if (rc == 0)
+        public bool IsPlaying
+        {
+            get { lock (_lock) { return _output?.PlaybackState == PlaybackState.Playing; } }
+        }
+
+        public bool IsPaused
+        {
+            get { lock (_lock) { return _output?.PlaybackState == PlaybackState.Paused; } }
+        }
+
+        public bool Load(string audioPath, bool deleteOnClose = true)
+        {
+            lock (_lock)
             {
-                _isOpen = true;
-                Send($"set {_alias} time format milliseconds");
-                SetVolume(_volumePercent);
+                CloseLocked();
+                _lastError = null;
+
+                if (_disposed || string.IsNullOrWhiteSpace(audioPath) || !File.Exists(audioPath))
+                {
+                    _lastError = "Audio file not found.";
+                    return false;
+                }
+
+                _loadedPath = audioPath;
+                _deleteOnClose = deleteOnClose;
+
+                AudioFileReader? reader = null;
+                WaveOut? output = null;
+                try
+                {
+                    reader = new AudioFileReader(audioPath)
+                    {
+                        Volume = _volumePercent / 100f
+                    };
+
+                    output = new WaveOut
+                    {
+                        BufferMilliseconds = 80,
+                        NumberOfBuffers = 2
+                    };
+                    output.Init(reader);
+
+                    _reader = reader;
+                    _output = output;
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    _lastError = ex.Message;
+                    ExceptionHandler.LogMessage($"NAudio failed to open '{Path.GetFileName(audioPath)}': {ex.Message}");
+                    try { output?.Dispose(); } catch { }
+                    try { reader?.Dispose(); } catch { }
+                    return false;
+                }
             }
         }
 
         public void PlayFrom(double seconds)
         {
-            if (!_isOpen) return;
-            long ms = Math.Max(0, (long)Math.Round(seconds * 1000.0));
-            Send($"play {_alias} from {ms}");
-            SetVolume(_volumePercent);
+            lock (_lock)
+            {
+                if (_output == null || _reader == null) return;
+                SeekLocked(seconds, clampBeforeEnd: true);
+                try
+                {
+                    _output.Play();
+                }
+                catch (Exception ex)
+                {
+                    _lastError = ex.Message;
+                    ExceptionHandler.LogMessage($"NAudio PlayFrom failed: {ex.Message}");
+                }
+            }
         }
 
         public void PlayOrResume(double fallbackStartSeconds = 0)
         {
-            if (!_isOpen) return;
-            if (IsPaused)
-                Send($"resume {_alias}");
-            else if (!IsPlaying)
-                PlayFrom(fallbackStartSeconds);
+            lock (_lock)
+            {
+                if (_output == null || _reader == null) return;
+                if (_output.PlaybackState == PlaybackState.Paused)
+                {
+                    try { _output.Play(); }
+                    catch (Exception ex)
+                    {
+                        _lastError = ex.Message;
+                        ExceptionHandler.LogMessage($"NAudio resume failed: {ex.Message}");
+                    }
+                }
+                else if (_output.PlaybackState != PlaybackState.Playing)
+                {
+                    SeekLocked(fallbackStartSeconds, clampBeforeEnd: true);
+                    try { _output.Play(); }
+                    catch (Exception ex)
+                    {
+                        _lastError = ex.Message;
+                        ExceptionHandler.LogMessage($"NAudio play failed: {ex.Message}");
+                    }
+                }
+            }
         }
 
         public void Pause()
         {
-            if (_isOpen && IsPlaying)
-                Send($"pause {_alias}");
+            lock (_lock)
+            {
+                if (_output?.PlaybackState == PlaybackState.Playing)
+                {
+                    try { _output.Pause(); } catch { }
+                }
+            }
         }
 
         public void Stop()
         {
-            if (!_isOpen) return;
-            Send($"stop {_alias}");
-            Send($"seek {_alias} to start");
+            lock (_lock)
+            {
+                if (_output == null || _reader == null) return;
+                try { _output.Stop(); } catch { }
+                SeekLocked(0, clampBeforeEnd: false);
+            }
         }
 
         public void Seek(double seconds)
         {
-            if (!_isOpen) return;
-            long ms = Math.Max(0, (long)Math.Round(seconds * 1000.0));
-            if (IsPlaying)
-                Send($"play {_alias} from {ms}");
-            else
-                Send($"seek {_alias} to {ms}");
+            lock (_lock)
+            {
+                if (_output == null || _reader == null) return;
+                SeekLocked(seconds, clampBeforeEnd: false);
+            }
+        }
+
+        private void SeekLocked(double seconds, bool clampBeforeEnd)
+        {
+            if (_reader == null) return;
+            try
+            {
+                double total = _reader.TotalTime.TotalSeconds;
+                double max = (clampBeforeEnd && total > 0.05) ? total - 0.05 : Math.Max(0, total);
+                double clamped = Math.Clamp(seconds, 0, max);
+                _reader.CurrentTime = TimeSpan.FromSeconds(clamped);
+            }
+            catch (Exception ex)
+            {
+                ExceptionHandler.LogMessage($"NAudio seek failed: {ex.Message}");
+            }
         }
 
         public void SetVolume(int percent)
         {
-            _volumePercent = Math.Clamp(percent, 0, 100);
-            if (_isOpen)
-                Send($"setaudio {_alias} volume to {_volumePercent * 10}");
+            lock (_lock)
+            {
+                _volumePercent = Math.Clamp(percent, 0, 100);
+                if (_reader != null)
+                {
+                    try { _reader.Volume = _volumePercent / 100f; } catch { }
+                }
+            }
+        }
+
+        public double TotalDurationSeconds
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    if (_reader == null) return 0;
+                    try { return Math.Max(0, _reader.TotalTime.TotalSeconds); }
+                    catch { return 0; }
+                }
+            }
         }
 
         public double GetPositionSeconds()
         {
-            if (!_isOpen) return 0;
-            string raw = Query($"status {_alias} position");
-            return long.TryParse(raw, out long ms) ? ms / 1000.0 : 0;
+            lock (_lock)
+            {
+                if (_reader == null) return 0;
+                try
+                {
+                    double pos = _reader.CurrentTime.TotalSeconds;
+                    double total = _reader.TotalTime.TotalSeconds;
+                    return total > 0 ? Math.Clamp(pos, 0, total) : Math.Max(0, pos);
+                }
+                catch
+                {
+                    return 0;
+                }
+            }
         }
 
-        public string GetMode() => _isOpen ? Query($"status {_alias} mode") : string.Empty;
+        public string GetMode()
+        {
+            lock (_lock)
+            {
+                if (_output == null) return string.Empty;
+                return _output.PlaybackState switch
+                {
+                    PlaybackState.Playing => "playing",
+                    PlaybackState.Paused => "paused",
+                    PlaybackState.Stopped => "stopped",
+                    _ => string.Empty
+                };
+            }
+        }
 
         public void Close()
         {
-            if (_isOpen)
+            lock (_lock)
             {
-                Send($"stop {_alias}");
-                Send($"close {_alias}");
-                _isOpen = false;
-            }
-
-            if (!string.IsNullOrEmpty(_loadedWavPath))
-            {
-                string old = _loadedWavPath;
-                _loadedWavPath = null;
-                try { if (File.Exists(old)) File.Delete(old); } catch { }
+                CloseLocked();
             }
         }
 
-        private static int Send(string cmd) => mciSendString(cmd, null, 0, nint.Zero);
-
-        private static string Query(string cmd)
+        private void CloseLocked()
         {
-            var sb = new StringBuilder(128);
-            return mciSendString(cmd, sb, sb.Capacity, nint.Zero) == 0 ? sb.ToString().Trim() : string.Empty;
+            if (_output != null)
+            {
+                try { _output.Stop(); } catch { }
+                try { _output.Dispose(); } catch { }
+                _output = null;
+            }
+
+            if (_reader != null)
+            {
+                try { _reader.Dispose(); } catch { }
+                _reader = null;
+            }
+
+            if (!string.IsNullOrEmpty(_loadedPath))
+            {
+                string old = _loadedPath;
+                bool shouldDelete = _deleteOnClose;
+                _loadedPath = null;
+                _deleteOnClose = true;
+
+                if (shouldDelete)
+                {
+                    try { if (File.Exists(old)) File.Delete(old); } catch { }
+                }
+            }
         }
 
-        public void Dispose() => Close();
+        public void Dispose()
+        {
+            lock (_lock)
+            {
+                _disposed = true;
+                CloseLocked();
+            }
+        }
     }
 }

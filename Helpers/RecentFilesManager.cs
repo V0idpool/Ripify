@@ -1,25 +1,34 @@
-﻿using System;
+#nullable enable
+
+using System;
 using System.Collections.Generic;
-using System.Linq;
+using System.IO;
 using System.Text;
-using System.Threading.Tasks;
+using System.Text.Json;
+using System.Windows.Forms;
 
 namespace Ripify.Helpers
 {
-    public class RecentFilesManager
+    public sealed class RecentFilesManager
     {
         private const int MaxRecentFiles = 10;
+        private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+        private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+
         private readonly ToolStripMenuItem _recentLinksMenuItem;
         private readonly Action<string> _openLinkCallback;
-        private readonly IniHandler _ini;
-        private List<string> _recentLinksList;
+        private readonly string _storagePath;
+        private readonly List<string> _recentLinksList = new();
 
-        public RecentFilesManager(ToolStripMenuItem recentFilesMenuItem, Action<string> openLinkCallback, IniHandler ini)
+        public static string GetDefaultStoragePath() =>
+            AppPaths.RecentLinksPath;
+
+        public RecentFilesManager(ToolStripMenuItem recentFilesMenuItem, Action<string> openLinkCallback, string? storagePath = null)
         {
-            _recentLinksMenuItem = recentFilesMenuItem;
-            _openLinkCallback = openLinkCallback;
-            _ini = ini;
-            _recentLinksList = new List<string>();
+            _recentLinksMenuItem = recentFilesMenuItem ?? throw new ArgumentNullException(nameof(recentFilesMenuItem));
+            _openLinkCallback = openLinkCallback ?? throw new ArgumentNullException(nameof(openLinkCallback));
+            _storagePath = string.IsNullOrWhiteSpace(storagePath) ? GetDefaultStoragePath() : storagePath;
+
             LoadRecentLinks();
             UpdateMenu();
         }
@@ -27,26 +36,71 @@ namespace Ripify.Helpers
         private void LoadRecentLinks()
         {
             _recentLinksList.Clear();
+
+            if (File.Exists(_storagePath))
+            {
+                try
+                {
+                    string json = File.ReadAllText(_storagePath, Encoding.UTF8);
+                    List<string>? parsed = JsonSerializer.Deserialize<List<string>>(json);
+                    if (parsed != null)
+                    {
+                        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (string raw in parsed)
+                        {
+                            string link = (raw ?? string.Empty).Trim();
+                            if (!string.IsNullOrEmpty(link) && seen.Add(link))
+                            {
+                                _recentLinksList.Add(link);
+                                if (_recentLinksList.Count >= MaxRecentFiles) break;
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ExceptionHandler.LogMessage($"Could not read recent.json: {ex.Message}");
+                }
+                return;
+            }
+
+            string legacyIniPath = AppSettings.GetLegacyIniPath();
+            if (!File.Exists(legacyIniPath))
+                return;
+
+            var sections = IniHandler.ParseFile(legacyIniPath);
+            if (!sections.TryGetValue("RecentLinks", out var map) || map.Count == 0)
+                return;
+
+            var importedSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < MaxRecentFiles; i++)
             {
-                string urlPath = _ini.ReadValue("RecentLinks", $"Url{i}", null);
-                if (!string.IsNullOrEmpty(urlPath))
+                if (map.TryGetValue($"Url{i}", out string? urlPath))
                 {
-                    _recentLinksList.Add(urlPath);
+                    string link = (urlPath ?? string.Empty).Trim();
+                    if (!string.IsNullOrEmpty(link) && importedSeen.Add(link))
+                        _recentLinksList.Add(link);
                 }
+            }
+
+            if (_recentLinksList.Count > 0)
+            {
+                SaveRecentLinks();
+                ExceptionHandler.LogMessage($"Migrated {_recentLinksList.Count} recent link(s) from UserCFG.ini to recent.json.");
             }
         }
 
         public void AddLink(string linkUrl)
         {
-            _recentLinksList.Remove(linkUrl);
+            string normalized = (linkUrl ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(normalized))
+                return;
 
-            _recentLinksList.Insert(0, linkUrl);
+            _recentLinksList.RemoveAll(x => x.Equals(normalized, StringComparison.OrdinalIgnoreCase));
+            _recentLinksList.Insert(0, normalized);
 
             if (_recentLinksList.Count > MaxRecentFiles)
-            {
                 _recentLinksList.RemoveRange(MaxRecentFiles, _recentLinksList.Count - MaxRecentFiles);
-            }
 
             SaveRecentLinks();
             UpdateMenu();
@@ -54,72 +108,59 @@ namespace Ripify.Helpers
 
         private void SaveRecentLinks()
         {
-            _ini.DeleteSection("RecentLinks");
-
-            for (int i = 0; i < _recentLinksList.Count; i++)
+            string tempPath = $"{_storagePath}.{Guid.NewGuid():N}.tmp";
+            try
             {
-                _ini.WriteValue("RecentLinks", $"Url{i}", _recentLinksList[i], _ini.Path);
+                string? dir = Path.GetDirectoryName(_storagePath);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+
+                string json = JsonSerializer.Serialize(_recentLinksList, JsonOptions);
+                File.WriteAllText(tempPath, json, Utf8NoBom);
+                File.Move(tempPath, _storagePath, overwrite: true);
+            }
+            catch (Exception ex)
+            {
+                ExceptionHandler.LogMessage($"Could not save recent.json: {ex.Message}");
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
             }
         }
 
         private void UpdateMenu()
         {
-            Color color1 = SystemColors.Control;
-            Color color2 = Color.FromArgb(232, 232, 232);
-            _recentLinksMenuItem.DropDownItems.Clear();
-
-            if (_recentLinksList.Count > 0)
+            while (_recentLinksMenuItem.DropDownItems.Count > 0)
             {
-                for (int i = 0; i < _recentLinksList.Count; i++)
-                {
-                    var filePath = _recentLinksList[i];
-                    var item = new ToolStripMenuItem(filePath);
-
-                    if (i % 2 == 0)
-                    {
-                        item.BackColor = color1;
-                        item.ForeColor = Color.Black;
-                    }
-                    else
-                    {
-                        item.BackColor = color2;
-                        item.ForeColor = Color.Black;
-                    }
-
-                    item.Tag = filePath;
-                    item.Click += OnRecentLinkClick;
-                    _recentLinksMenuItem.DropDownItems.Add(item);
-                }
-
-                _recentLinksMenuItem.DropDownItems.Add(new ToolStripSeparator());
-
-                var clearItem = new ToolStripMenuItem("Clear All");
-
-                if (_recentLinksList.Count % 2 == 0)
-                {
-                    clearItem.BackColor = color2;
-                }
-                else
-                {
-                    clearItem.BackColor = color1;
-                }
-
-                clearItem.Click += OnClearRecentLinkClick;
-                _recentLinksMenuItem.DropDownItems.Add(clearItem);
+                ToolStripItem old = _recentLinksMenuItem.DropDownItems[0];
+                _recentLinksMenuItem.DropDownItems.RemoveAt(0);
+                old.Dispose();
             }
+
+            if (_recentLinksList.Count == 0)
+                return;
+
+            foreach (string url in _recentLinksList)
+            {
+                var item = new ToolStripMenuItem(url) { Tag = url };
+                item.Click += OnRecentLinkClick;
+                _recentLinksMenuItem.DropDownItems.Add(item);
+            }
+
+            _recentLinksMenuItem.DropDownItems.Add(new ToolStripSeparator());
+
+            var clearItem = new ToolStripMenuItem("Clear All");
+            clearItem.Click += OnClearRecentLinkClick;
+            _recentLinksMenuItem.DropDownItems.Add(clearItem);
         }
 
-        private void OnRecentLinkClick(object sender, EventArgs e)
+        private void OnRecentLinkClick(object? sender, EventArgs e)
         {
-            var item = (ToolStripMenuItem)sender;
-            string filePath = item.Tag as string;
-            if (!string.IsNullOrEmpty(filePath))
+            if (sender is ToolStripMenuItem { Tag: string url } && !string.IsNullOrEmpty(url))
             {
-                _openLinkCallback?.Invoke(filePath);
+                _openLinkCallback.Invoke(url);
             }
         }
 
-        private void OnClearRecentLinkClick(object sender, EventArgs e)
+        private void OnClearRecentLinkClick(object? sender, EventArgs e)
         {
             _recentLinksList.Clear();
             SaveRecentLinks();

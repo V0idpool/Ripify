@@ -1,41 +1,96 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
+#nullable enable
+
+using System;
+using System.IO;
 using System.Reflection;
-using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Ripify.Helpers
 {
-    static class SaveFiles
+    internal static class SaveFiles
     {
-        public static void SaveToDisk(string resourceName, string fileName)
-        {
-            var assy = Assembly.GetExecutingAssembly();
+        private const int CopyBufferSize = 81920;
 
+        private static string? FindResourceName(Assembly assy, string resourceName)
+        {
             foreach (string resource in assy.GetManifestResourceNames())
             {
-                if (resource.ToLower().IndexOf(resourceName.ToLower()) != -1)
+                if (resource.Contains(resourceName, StringComparison.OrdinalIgnoreCase))
+                    return resource;
+            }
+            return null;
+        }
+
+        public static bool SaveToDisk(string resourceName, string fileName)
+        {
+            if (string.IsNullOrWhiteSpace(resourceName) || string.IsNullOrWhiteSpace(fileName))
+                return false;
+
+            var assy = Assembly.GetExecutingAssembly();
+            string? matchedResource = FindResourceName(assy, resourceName);
+            if (matchedResource == null)
+                return false;
+
+            using Stream? resourceStream = assy.GetManifestResourceStream(matchedResource);
+            if (resourceStream is null)
+                return false;
+
+            string? dir = Path.GetDirectoryName(fileName);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+
+            string tempPath = $"{fileName}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                using (var outputStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, CopyBufferSize))
                 {
-                    using (var resourceStream = assy.GetManifestResourceStream(resource))
-                    {
-                        if (resourceStream is not null)
-                        {
-                            using (var reader = new BinaryReader(resourceStream))
-                            {
-                                byte[] buffer = reader.ReadBytes((int)resourceStream.Length);
-                                using (var outputStream = new FileStream(fileName, FileMode.Create))
-                                {
-                                    using (var writer = new BinaryWriter(outputStream))
-                                    {
-                                        writer.Write(buffer);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    break;
+                    resourceStream.CopyTo(outputStream, CopyBufferSize);
                 }
+
+                File.Move(tempPath, fileName, overwrite: true);
+                return true;
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                throw;
+            }
+        }
+
+        public static async Task<bool> SaveToDiskAsync(string resourceName, string fileName, CancellationToken ct = default)
+        {
+            if (string.IsNullOrWhiteSpace(resourceName) || string.IsNullOrWhiteSpace(fileName))
+                return false;
+
+            var assy = Assembly.GetExecutingAssembly();
+            string? matchedResource = FindResourceName(assy, resourceName);
+            if (matchedResource == null)
+                return false;
+
+            await using Stream? resourceStream = assy.GetManifestResourceStream(matchedResource);
+            if (resourceStream is null)
+                return false;
+
+            string? dir = Path.GetDirectoryName(fileName);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+
+            string tempPath = $"{fileName}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                await using (var outputStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, CopyBufferSize, useAsync: true))
+                {
+                    await resourceStream.CopyToAsync(outputStream, CopyBufferSize, ct).ConfigureAwait(false);
+                }
+
+                File.Move(tempPath, fileName, overwrite: true);
+                return true;
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                throw;
             }
         }
     }

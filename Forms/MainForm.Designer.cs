@@ -1,4 +1,4 @@
-﻿using System.Drawing;
+using System.Drawing;
 using System.Windows.Forms;
 using Ripify.GUI;
 
@@ -31,8 +31,10 @@ namespace Ripify
             cmsQueueTrack = new RipContextMenuStrip(components);
             miQueueListen = new ToolStripMenuItem();
             miQueueEdit = new ToolStripMenuItem();
+            miQueuePickMatch = new ToolStripMenuItem();
             miQueuePreview = new ToolStripMenuItem();
             miQueueCopy = new ToolStripMenuItem();
+            miQueueSendToStudio = new ToolStripMenuItem();
             miQueueSep = new ToolStripSeparator();
             miQueueRemove = new ToolStripMenuItem();
             pnlQueueHeader = new Panel();
@@ -45,6 +47,7 @@ namespace Ripify
             lineQueueHdr = new Panel();
             pnlUrlBar = new Panel();
             playListURL = new RipTextBox();
+            btnSyncPlaylist = new RipButton();
             fetchBTN = new RipButton();
             lineUrl = new Panel();
             pnlMiniPlayer = new Panel();
@@ -106,6 +109,7 @@ namespace Ripify
             cmbStudioBitrate = new RipComboBox();
             lblStudioFxPreset = new Label();
             cmbStudioFx = new RipComboBox();
+            btnStudioManageFx = new RipButton();
             lblStudioFadeIn = new Label();
             numStudioFadeIn = new RipNumericUpDown();
             lblStudioFadeOut = new Label();
@@ -139,6 +143,8 @@ namespace Ripify
             lineToolsHdr = new Panel();
             rowOpenDownloads = new RipLinkRow();
             rowCookiesHelper = new RipLinkRow();
+            rowSpotifyLogin = new RipLinkRow();
+            rowLikedSongs = new RipLinkRow();
             rowSettings = new RipLinkRow();
             rowOpenLogFile = new RipLinkRow();
             rowOpenLogFolder = new RipLinkRow();
@@ -167,12 +173,16 @@ namespace Ripify
             btnSettings = new RipButton();
             pnlContent = new Panel();
             cmsRecentLinks = new RipContextMenuStrip(components);
+            cmsSyncPlaylists = new RipContextMenuStrip(components);
             folderBrowserDialog1 = new FolderBrowserDialog();
             ofdStudioAudio = new OpenFileDialog();
             ofdStudioCover = new OpenFileDialog();
             ofdStudioBatch = new OpenFileDialog();
             studioPlaybackTimer = new System.Windows.Forms.Timer(components);
             previewPlaybackTimer = new System.Windows.Forms.Timer(components);
+            volumeSaveTimer = new System.Windows.Forms.Timer(components);
+            filterDebounceTimer = new System.Windows.Forms.Timer(components);
+            queueSaveTimer = new System.Windows.Forms.Timer(components);
             ripWindow.SuspendLayout();
             pnlQueue.SuspendLayout();
             cmsQueueTrack.SuspendLayout();
@@ -227,7 +237,7 @@ namespace Ripify
             tabQueue.LinkedPanel = pnlQueue;
             tabQueue.Location = new Point(164, 2);
             tabQueue.Name = "tabQueue";
-            tabQueue.Selected = true;
+            tabQueue.Selected = false;
             tabQueue.Size = new Size(62, 45);
             tabQueue.TabIndex = 0;
             tabQueue.Text = "Queue";
@@ -241,14 +251,18 @@ namespace Ripify
             pnlQueue.Controls.Add(pnlUrlBar);
             pnlQueue.Controls.Add(pnlMiniPlayer);
             pnlQueue.Controls.Add(pnlTransport);
+            pnlQueue.AllowDrop = true;
             pnlQueue.Dock = DockStyle.Fill;
             pnlQueue.Location = new Point(0, 0);
             pnlQueue.Name = "pnlQueue";
             pnlQueue.Size = new Size(818, 511);
             pnlQueue.TabIndex = 0;
+            pnlQueue.DragDrop += Queue_DragDrop;
+            pnlQueue.DragEnter += Queue_DragEnter;
             // 
             // lblEmptyQueue
             // 
+            lblEmptyQueue.AllowDrop = true;
             lblEmptyQueue.BackColor = Color.Transparent;
             lblEmptyQueue.Cursor = Cursors.Hand;
             lblEmptyQueue.Font = new Font("Segoe UI", 9.5F);
@@ -260,9 +274,12 @@ namespace Ripify
             lblEmptyQueue.Text = "No tracks loaded.\r\nPaste a Spotify/YouTube URL or type a song/artist name above and hit Fetch.";
             lblEmptyQueue.TextAlign = ContentAlignment.MiddleCenter;
             lblEmptyQueue.Click += lblEmptyQueue_Click;
+            lblEmptyQueue.DragDrop += Queue_DragDrop;
+            lblEmptyQueue.DragEnter += Queue_DragEnter;
             // 
             // trackList
             // 
+            trackList.AllowDrop = true;
             trackList.BackColor = Color.FromArgb(10, 10, 12);
             trackList.BorderStyle = BorderStyle.None;
             trackList.ContextMenuStrip = cmsQueueTrack;
@@ -277,6 +294,9 @@ namespace Ripify
             trackList.Size = new Size(818, 279);
             trackList.TabIndex = 2;
             trackList.SelectedIndexChanged += trackList_SelectedIndexChanged;
+            trackList.DoubleClick += trackList_DoubleClick;
+            trackList.DragDrop += Queue_DragDrop;
+            trackList.DragEnter += Queue_DragEnter;
             trackList.MouseDown += trackList_MouseDown;
             // 
             // cmsQueueTrack
@@ -284,11 +304,12 @@ namespace Ripify
             cmsQueueTrack.BackColor = Color.FromArgb(18, 18, 22);
             cmsQueueTrack.Font = new Font("Segoe UI", 8.75F);
             cmsQueueTrack.ForeColor = Color.FromArgb(242, 242, 245);
-            cmsQueueTrack.Items.AddRange(new ToolStripItem[] { miQueueListen, miQueueEdit, miQueuePreview, miQueueCopy, miQueueSep, miQueueRemove });
+            cmsQueueTrack.Items.AddRange(new ToolStripItem[] { miQueueListen, miQueueEdit, miQueuePickMatch, miQueuePreview, miQueueCopy, miQueueSendToStudio, miQueueSep, miQueueRemove });
             cmsQueueTrack.MaxDisplayChars = 56;
             cmsQueueTrack.Name = "cmsQueueTrack";
             cmsQueueTrack.ShowImageMargin = false;
-            cmsQueueTrack.Size = new Size(204, 120);
+            cmsQueueTrack.Size = new Size(216, 164);
+            cmsQueueTrack.Opening += cmsQueueTrack_Opening;
             // 
             // miQueueListen
             // 
@@ -304,6 +325,14 @@ namespace Ripify
             miQueueEdit.Text = "Edit Track Info...";
             miQueueEdit.Click += miQueueEdit_Click;
             // 
+            // miQueuePickMatch
+            // 
+            miQueuePickMatch.Enabled = false;
+            miQueuePickMatch.Name = "miQueuePickMatch";
+            miQueuePickMatch.Size = new Size(215, 22);
+            miQueuePickMatch.Text = "Pick YouTube Match...";
+            miQueuePickMatch.Click += miQueuePickMatch_Click;
+            // 
             // miQueuePreview
             // 
             miQueuePreview.Name = "miQueuePreview";
@@ -317,6 +346,14 @@ namespace Ripify
             miQueueCopy.Size = new Size(203, 22);
             miQueueCopy.Text = "Copy Track Name";
             miQueueCopy.Click += miQueueCopy_Click;
+            // 
+            // miQueueSendToStudio
+            // 
+            miQueueSendToStudio.Enabled = false;
+            miQueueSendToStudio.Name = "miQueueSendToStudio";
+            miQueueSendToStudio.Size = new Size(203, 22);
+            miQueueSendToStudio.Text = "Send to Studio";
+            miQueueSendToStudio.Click += miQueueSendToStudio_Click;
             // 
             // miQueueSep
             // 
@@ -436,6 +473,7 @@ namespace Ripify
             // 
             pnlUrlBar.BackColor = Color.FromArgb(14, 14, 18);
             pnlUrlBar.Controls.Add(playListURL);
+            pnlUrlBar.Controls.Add(btnSyncPlaylist);
             pnlUrlBar.Controls.Add(fetchBTN);
             pnlUrlBar.Controls.Add(lineUrl);
             pnlUrlBar.Location = new Point(0, 0);
@@ -452,8 +490,22 @@ namespace Ripify
             playListURL.Name = "playListURL";
             playListURL.PlaceholderText = "Paste a Spotify/YouTube URL or type a song/artist to search YouTube...";
             playListURL.ReadOnly = false;
-            playListURL.Size = new Size(684, 32);
+            playListURL.Size = new Size(564, 32);
             playListURL.TabIndex = 0;
+            // 
+            // btnSyncPlaylist
+            // 
+            btnSyncPlaylist.BackColor = Color.Transparent;
+            btnSyncPlaylist.ButtonStyle = RipButtonStyle.Secondary;
+            btnSyncPlaylist.CornerRadius = 5;
+            btnSyncPlaylist.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+            btnSyncPlaylist.ForeColor = Color.FromArgb(242, 242, 245);
+            btnSyncPlaylist.Location = new Point(588, 11);
+            btnSyncPlaylist.Name = "btnSyncPlaylist";
+            btnSyncPlaylist.Size = new Size(114, 34);
+            btnSyncPlaylist.TabIndex = 1;
+            btnSyncPlaylist.Text = "Sync Playlist ▾";
+            btnSyncPlaylist.Click += btnSyncPlaylist_Click;
             // 
             // fetchBTN
             // 
@@ -723,7 +775,7 @@ namespace Ripify
             tabStudio.LinkedPanel = pnlStudio;
             tabStudio.Location = new Point(228, 2);
             tabStudio.Name = "tabStudio";
-            tabStudio.Selected = false;
+            tabStudio.Selected = true;
             tabStudio.Size = new Size(62, 45);
             tabStudio.TabIndex = 1;
             tabStudio.Text = "Studio";
@@ -761,6 +813,7 @@ namespace Ripify
             pnlStudio.Controls.Add(cmbStudioBitrate);
             pnlStudio.Controls.Add(lblStudioFxPreset);
             pnlStudio.Controls.Add(cmbStudioFx);
+            pnlStudio.Controls.Add(btnStudioManageFx);
             pnlStudio.Controls.Add(lblStudioFadeIn);
             pnlStudio.Controls.Add(numStudioFadeIn);
             pnlStudio.Controls.Add(lblStudioFadeOut);
@@ -1278,9 +1331,25 @@ namespace Ripify
             cmbStudioFx.ItemHeight = 24;
             cmbStudioFx.Items.AddRange(new object[] { "None", "Bass Boost", "Vocal Clarity", "Slowed + Reverb", "Nightcore", "Warm Vinyl" });
             cmbStudioFx.Location = new Point(433, 260);
+            cmbStudioFx.MaxDropDownItems = 12;
             cmbStudioFx.Name = "cmbStudioFx";
-            cmbStudioFx.Size = new Size(180, 30);
+            cmbStudioFx.Size = new Size(134, 30);
             cmbStudioFx.TabIndex = 26;
+            cmbStudioFx.SelectedIndexChanged += cmbStudioFx_SelectedIndexChanged;
+            // 
+            // btnStudioManageFx
+            // 
+            btnStudioManageFx.BackColor = Color.Transparent;
+            btnStudioManageFx.ButtonStyle = RipButtonStyle.Secondary;
+            btnStudioManageFx.CornerRadius = 4;
+            btnStudioManageFx.Font = new Font("Segoe UI", 7.75F, FontStyle.Bold);
+            btnStudioManageFx.ForeColor = Color.FromArgb(242, 242, 245);
+            btnStudioManageFx.Location = new Point(571, 260);
+            btnStudioManageFx.Name = "btnStudioManageFx";
+            btnStudioManageFx.Size = new Size(42, 30);
+            btnStudioManageFx.TabIndex = 26;
+            btnStudioManageFx.Text = "FX...";
+            btnStudioManageFx.Click += btnStudioManageFx_Click;
             // 
             // lblStudioFadeIn
             // 
@@ -1523,6 +1592,8 @@ namespace Ripify
             pnlActivity.Controls.Add(pnlToolsHdr);
             pnlActivity.Controls.Add(rowOpenDownloads);
             pnlActivity.Controls.Add(rowCookiesHelper);
+            pnlActivity.Controls.Add(rowSpotifyLogin);
+            pnlActivity.Controls.Add(rowLikedSongs);
             pnlActivity.Controls.Add(rowSettings);
             pnlActivity.Controls.Add(rowOpenLogFile);
             pnlActivity.Controls.Add(rowOpenLogFolder);
@@ -1650,7 +1721,7 @@ namespace Ripify
             rowOpenDownloads.BackColor = Color.FromArgb(10, 10, 12);
             rowOpenDownloads.Location = new Point(541, 36);
             rowOpenDownloads.Name = "rowOpenDownloads";
-            rowOpenDownloads.Size = new Size(277, 56);
+            rowOpenDownloads.Size = new Size(277, 47);
             rowOpenDownloads.Subtitle = "Jump to your saved audio tracks";
             rowOpenDownloads.TabIndex = 4;
             rowOpenDownloads.Title = "Open Downloads Folder";
@@ -1661,9 +1732,9 @@ namespace Ripify
             // rowCookiesHelper
             // 
             rowCookiesHelper.BackColor = Color.FromArgb(10, 10, 12);
-            rowCookiesHelper.Location = new Point(541, 92);
+            rowCookiesHelper.Location = new Point(541, 83);
             rowCookiesHelper.Name = "rowCookiesHelper";
-            rowCookiesHelper.Size = new Size(277, 56);
+            rowCookiesHelper.Size = new Size(277, 47);
             rowCookiesHelper.Subtitle = "Sign in to YouTube or manage cookies";
             rowCookiesHelper.TabIndex = 5;
             rowCookiesHelper.Title = "YouTube Cookies";
@@ -1671,12 +1742,38 @@ namespace Ripify
             rowCookiesHelper.Url = "";
             rowCookiesHelper.Click += statusCookies_Click;
             // 
+            // rowSpotifyLogin
+            // 
+            rowSpotifyLogin.BackColor = Color.FromArgb(10, 10, 12);
+            rowSpotifyLogin.Location = new Point(541, 130);
+            rowSpotifyLogin.Name = "rowSpotifyLogin";
+            rowSpotifyLogin.Size = new Size(277, 47);
+            rowSpotifyLogin.Subtitle = "Sign in for private playlists & Liked Songs";
+            rowSpotifyLogin.TabIndex = 6;
+            rowSpotifyLogin.Title = "Spotify Account (Optional)";
+            rowSpotifyLogin.TrailingText = "→";
+            rowSpotifyLogin.Url = "";
+            rowSpotifyLogin.Click += rowSpotifyLogin_Click;
+            // 
+            // rowLikedSongs
+            // 
+            rowLikedSongs.BackColor = Color.FromArgb(10, 10, 12);
+            rowLikedSongs.Location = new Point(541, 177);
+            rowLikedSongs.Name = "rowLikedSongs";
+            rowLikedSongs.Size = new Size(277, 47);
+            rowLikedSongs.Subtitle = "Load your Spotify Liked Songs";
+            rowLikedSongs.TabIndex = 7;
+            rowLikedSongs.Title = "Fetch Liked Songs";
+            rowLikedSongs.TrailingText = "→";
+            rowLikedSongs.Url = "";
+            rowLikedSongs.Click += rowLikedSongs_Click;
+            // 
             // rowSettings
             // 
             rowSettings.BackColor = Color.FromArgb(10, 10, 12);
-            rowSettings.Location = new Point(541, 148);
+            rowSettings.Location = new Point(541, 224);
             rowSettings.Name = "rowSettings";
-            rowSettings.Size = new Size(277, 56);
+            rowSettings.Size = new Size(277, 47);
             rowSettings.Subtitle = "Format, bitrate, cookies & post-processing";
             rowSettings.TabIndex = 6;
             rowSettings.Title = "Downloader Settings";
@@ -1687,9 +1784,9 @@ namespace Ripify
             // rowOpenLogFile
             // 
             rowOpenLogFile.BackColor = Color.FromArgb(10, 10, 12);
-            rowOpenLogFile.Location = new Point(541, 204);
+            rowOpenLogFile.Location = new Point(541, 271);
             rowOpenLogFile.Name = "rowOpenLogFile";
-            rowOpenLogFile.Size = new Size(277, 56);
+            rowOpenLogFile.Size = new Size(277, 47);
             rowOpenLogFile.Subtitle = "View download & yt-dlp error logs";
             rowOpenLogFile.TabIndex = 7;
             rowOpenLogFile.Title = "Open Log File";
@@ -1700,9 +1797,9 @@ namespace Ripify
             // rowOpenLogFolder
             // 
             rowOpenLogFolder.BackColor = Color.FromArgb(10, 10, 12);
-            rowOpenLogFolder.Location = new Point(541, 260);
+            rowOpenLogFolder.Location = new Point(541, 318);
             rowOpenLogFolder.Name = "rowOpenLogFolder";
-            rowOpenLogFolder.Size = new Size(277, 56);
+            rowOpenLogFolder.Size = new Size(277, 47);
             rowOpenLogFolder.Subtitle = "Browse Ripify logs directory";
             rowOpenLogFolder.TabIndex = 8;
             rowOpenLogFolder.Title = "Open Logs Folder";
@@ -1713,9 +1810,9 @@ namespace Ripify
             // rowOpenAppFolder
             // 
             rowOpenAppFolder.BackColor = Color.FromArgb(10, 10, 12);
-            rowOpenAppFolder.Location = new Point(541, 316);
+            rowOpenAppFolder.Location = new Point(541, 365);
             rowOpenAppFolder.Name = "rowOpenAppFolder";
-            rowOpenAppFolder.Size = new Size(277, 56);
+            rowOpenAppFolder.Size = new Size(277, 47);
             rowOpenAppFolder.Subtitle = "yt-dlp.exe, ffmpeg.exe & cookies.txt";
             rowOpenAppFolder.TabIndex = 9;
             rowOpenAppFolder.Title = "Open App Directory";
@@ -1726,10 +1823,10 @@ namespace Ripify
             // rowReloadConfig
             // 
             rowReloadConfig.BackColor = Color.FromArgb(10, 10, 12);
-            rowReloadConfig.Location = new Point(541, 372);
+            rowReloadConfig.Location = new Point(541, 412);
             rowReloadConfig.Name = "rowReloadConfig";
-            rowReloadConfig.Size = new Size(277, 56);
-            rowReloadConfig.Subtitle = "Re-read UserCFG.ini & cookies status";
+            rowReloadConfig.Size = new Size(277, 47);
+            rowReloadConfig.Subtitle = "Re-read settings.json & cookies status";
             rowReloadConfig.TabIndex = 10;
             rowReloadConfig.Title = "Reload Config";
             rowReloadConfig.TrailingText = "↻";
@@ -1739,9 +1836,9 @@ namespace Ripify
             // rowUpdateYtDlp
             // 
             rowUpdateYtDlp.BackColor = Color.FromArgb(10, 10, 12);
-            rowUpdateYtDlp.Location = new Point(541, 428);
+            rowUpdateYtDlp.Location = new Point(541, 459);
             rowUpdateYtDlp.Name = "rowUpdateYtDlp";
-            rowUpdateYtDlp.Size = new Size(277, 56);
+            rowUpdateYtDlp.Size = new Size(277, 47);
             rowUpdateYtDlp.Subtitle = "Update yt-dlp & clear player cache";
             rowUpdateYtDlp.TabIndex = 11;
             rowUpdateYtDlp.Title = "Update yt-dlp Engine";
@@ -1996,8 +2093,8 @@ namespace Ripify
             // pnlContent
             // 
             pnlContent.BackColor = Color.FromArgb(10, 10, 12);
-            pnlContent.Controls.Add(pnlQueue);
             pnlContent.Controls.Add(pnlAbout);
+            pnlContent.Controls.Add(pnlQueue);
             pnlContent.Controls.Add(pnlStudio);
             pnlContent.Controls.Add(pnlActivity);
             pnlContent.Location = new Point(1, 48);
@@ -2014,6 +2111,16 @@ namespace Ripify
             cmsRecentLinks.Name = "cmsRecentLinks";
             cmsRecentLinks.ShowImageMargin = false;
             cmsRecentLinks.Size = new Size(36, 4);
+            // 
+            // cmsSyncPlaylists
+            // 
+            cmsSyncPlaylists.BackColor = Color.FromArgb(18, 18, 22);
+            cmsSyncPlaylists.Font = new Font("Segoe UI", 8.75F);
+            cmsSyncPlaylists.ForeColor = Color.FromArgb(242, 242, 245);
+            cmsSyncPlaylists.MaxDisplayChars = 48;
+            cmsSyncPlaylists.Name = "cmsSyncPlaylists";
+            cmsSyncPlaylists.ShowImageMargin = false;
+            cmsSyncPlaylists.Size = new Size(36, 4);
             // 
             // ofdStudioAudio
             // 
@@ -2040,6 +2147,21 @@ namespace Ripify
             // 
             previewPlaybackTimer.Interval = 50;
             previewPlaybackTimer.Tick += previewPlaybackTimer_Tick;
+            // 
+            // volumeSaveTimer
+            // 
+            volumeSaveTimer.Interval = 400;
+            volumeSaveTimer.Tick += volumeSaveTimer_Tick;
+            // 
+            // filterDebounceTimer
+            // 
+            filterDebounceTimer.Interval = 150;
+            filterDebounceTimer.Tick += filterDebounceTimer_Tick;
+            // 
+            // queueSaveTimer
+            // 
+            queueSaveTimer.Interval = 500;
+            queueSaveTimer.Tick += queueSaveTimer_Tick;
             // 
             // MainForm
             // 
@@ -2094,6 +2216,7 @@ namespace Ripify
         private Panel pnlQueue = null!;
         private Panel pnlUrlBar = null!;
         private RipTextBox playListURL = null!;
+        private RipButton btnSyncPlaylist = null!;
         private RipButton fetchBTN = null!;
         private Panel lineUrl = null!;
         private Panel pnlQueueHeader = null!;
@@ -2162,6 +2285,7 @@ namespace Ripify
         private RipComboBox cmbStudioBitrate = null!;
         private Label lblStudioFxPreset = null!;
         private RipComboBox cmbStudioFx = null!;
+        private RipButton btnStudioManageFx = null!;
         private Label lblStudioFadeIn = null!;
         private RipNumericUpDown numStudioFadeIn = null!;
         private Label lblStudioFadeOut = null!;
@@ -2194,6 +2318,8 @@ namespace Ripify
         private Panel lineToolsHdr = null!;
         private RipLinkRow rowOpenDownloads = null!;
         private RipLinkRow rowCookiesHelper = null!;
+        private RipLinkRow rowSpotifyLogin = null!;
+        private RipLinkRow rowLikedSongs = null!;
         private RipLinkRow rowSettings = null!;
         private RipLinkRow rowOpenLogFile = null!;
         private RipLinkRow rowOpenLogFolder = null!;
@@ -2215,11 +2341,14 @@ namespace Ripify
         private RipLinkRow linkDonate = null!;
         private RipLinkRow linkDiscord = null!;
         private RipContextMenuStrip cmsRecentLinks = null!;
+        private RipContextMenuStrip cmsSyncPlaylists = null!;
         private RipContextMenuStrip cmsQueueTrack = null!;
         private ToolStripMenuItem miQueueListen = null!;
         private ToolStripMenuItem miQueueEdit = null!;
+        private ToolStripMenuItem miQueuePickMatch = null!;
         private ToolStripMenuItem miQueuePreview = null!;
         private ToolStripMenuItem miQueueCopy = null!;
+        private ToolStripMenuItem miQueueSendToStudio = null!;
         private ToolStripSeparator miQueueSep = null!;
         private ToolStripMenuItem miQueueRemove = null!;
         private FolderBrowserDialog folderBrowserDialog1 = null!;
@@ -2228,6 +2357,9 @@ namespace Ripify
         private OpenFileDialog ofdStudioBatch = null!;
         private System.Windows.Forms.Timer studioPlaybackTimer = null!;
         private System.Windows.Forms.Timer previewPlaybackTimer = null!;
+        private System.Windows.Forms.Timer volumeSaveTimer = null!;
+        private System.Windows.Forms.Timer filterDebounceTimer = null!;
+        private System.Windows.Forms.Timer queueSaveTimer = null!;
         private Panel panel1;
         private Panel panel2;
         private RipButton btnStudioPreviewFx = null!;

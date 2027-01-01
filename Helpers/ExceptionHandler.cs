@@ -1,114 +1,155 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
+#nullable enable
+
+using System;
+using System.Diagnostics;
+using System.IO;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 
 namespace Ripify.Helpers
 {
-    internal class ExceptionHandler
+    internal static class ExceptionHandler
     {
-        public static void LogError(Exception ex)
-        {
-            try
-            {
-                string logFilePath = GetLogFilePath();
+        private const long MaxLogBytes = 5 * 1024 * 1024;
+        private static readonly object LogLock = new();
+        private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
-                using (StreamWriter writer = new StreamWriter(logFilePath, true))
-                {
-                    writer.WriteLine($"[{DateTime.Now}] - Unhandled Exception Type: {ex.GetType().FullName}");
-                    writer.WriteLine($"Message: {ex.Message}");
-                    writer.WriteLine($"StackTrace: {ex.StackTrace}");
-                    writer.WriteLine();
-                }
-
-                Console.WriteLine($"Error details logged to: {logFilePath}");
-            }
-            catch (Exception logEx)
-            {
-                Console.WriteLine("Error logging failed: " + logEx.Message);
-            }
-        }
         public static string GetLogFilePath()
         {
-            string logFilePath = Path.Combine(Application.StartupPath, "log_file.txt");
+            string logFilePath = AppPaths.LogFilePath;
 
-            if (!File.Exists(logFilePath))
+            lock (LogLock)
             {
-                File.WriteAllText(logFilePath, $"--- Ripify Log Started {DateTime.Now} ---{Environment.NewLine}");
+                EnsureLogFileLocked(logFilePath);
             }
 
             return logFilePath;
         }
+
+        private static void EnsureLogFileLocked(string logFilePath)
+        {
+            try
+            {
+                if (File.Exists(logFilePath))
+                {
+                    var info = new FileInfo(logFilePath);
+                    if (info.Length >= MaxLogBytes)
+                    {
+                        string rotatedPath = Path.Combine(
+                            Path.GetDirectoryName(logFilePath) ?? AppPaths.DataDirectory,
+                            "log_file.1.txt");
+                        try { File.Move(logFilePath, rotatedPath, overwrite: true); } catch { }
+                    }
+                }
+
+                if (!File.Exists(logFilePath))
+                {
+                    using var fs = new FileStream(logFilePath, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite);
+                    using var writer = new StreamWriter(fs, Utf8NoBom);
+                    writer.WriteLine($"--- Ripify Log Started {DateTime.Now:yyyy-MM-dd HH:mm:ss} ---");
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Failed to initialize/rotate log file: {ex.Message}");
+            }
+        }
+
+        private static void AppendLines(string content)
+        {
+            string logFilePath = AppPaths.LogFilePath;
+            lock (LogLock)
+            {
+                try
+                {
+                    EnsureLogFileLocked(logFilePath);
+                    using var fs = new FileStream(logFilePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                    using var writer = new StreamWriter(fs, Utf8NoBom);
+                    writer.Write(content);
+                }
+                catch (Exception logEx)
+                {
+                    Debug.WriteLine("Logging failed: " + logEx.Message);
+                }
+            }
+        }
+
+        public static void LogError(Exception? ex)
+        {
+            if (ex == null) return;
+
+            var sb = new StringBuilder();
+            sb.AppendLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] - ERROR ({ex.GetType().FullName}): {ex.Message}");
+            if (!string.IsNullOrWhiteSpace(ex.StackTrace))
+                sb.AppendLine(ex.StackTrace);
+
+            Exception? inner = ex.InnerException;
+            while (inner != null)
+            {
+                sb.AppendLine($"  ---> ({inner.GetType().FullName}): {inner.Message}");
+                if (!string.IsNullOrWhiteSpace(inner.StackTrace))
+                    sb.AppendLine(inner.StackTrace);
+                inner = inner.InnerException;
+            }
+            sb.AppendLine();
+
+            AppendLines(sb.ToString());
+            Debug.WriteLine(sb.ToString());
+        }
+
         public static void LogMessage(string message)
         {
-            try
-            {
-                string logFilePath = GetLogFilePath();
-                string logEntry = $"[{DateTime.Now}] - INFO: {message}";
-
-                using (StreamWriter writer = new StreamWriter(logFilePath, true))
-                {
-                    writer.WriteLine(logEntry);
-                }
-
-                System.Diagnostics.Debug.WriteLine(logEntry);
-            }
-            catch (Exception logEx)
-            {
-                System.Diagnostics.Debug.WriteLine("Message logging failed: " + logEx.Message);
-            }
+            string entry = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] - INFO: {message}";
+            AppendLines(entry + Environment.NewLine);
+            Debug.WriteLine(entry);
         }
+
         public static void LogInternalError(string message)
         {
-            try
-            {
-                string logFilePath = GetLogFilePath();
-
-                using (StreamWriter writer = new StreamWriter(logFilePath, true))
-                {
-                    writer.WriteLine($"[{DateTime.Now}] - Log Message:");
-                    writer.WriteLine(message);
-                    writer.WriteLine();
-                }
-
-                Console.WriteLine($"Log details written to: {logFilePath}");
-            }
-            catch (Exception logEx)
-            {
-                Console.WriteLine("Error logging failed: " + logEx.Message);
-            }
+            string entry = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] - INTERNAL: {message}{Environment.NewLine}{Environment.NewLine}";
+            AppendLines(entry);
+            Debug.WriteLine(entry);
         }
+
         public static void LogDownload(string message)
         {
-            try
-            {
-                string logFilePath = GetLogFilePath();
-
-                using (StreamWriter writer = new StreamWriter(logFilePath, true))
-                {
-                    writer.WriteLine($"[{DateTime.Now}] - {message}");
-                }
-
-                Console.WriteLine($"Log message written to: {logFilePath}");
-            }
-            catch (Exception logEx)
-            {
-                Console.WriteLine("Logging message failed: " + logEx.Message);
-            }
+            string entry = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] - DL: {message}";
+            AppendLines(entry + Environment.NewLine);
+            Debug.WriteLine(entry);
         }
+
         public static void UnhandledExceptionHandler(object sender, UnhandledExceptionEventArgs e)
         {
-            Exception exception = e.ExceptionObject as Exception;
-
-            if (exception != null)
+            if (e.ExceptionObject is Exception exception)
             {
-                Console.WriteLine($"Unhandled Exception Type: {exception.GetType().FullName}");
-                Console.WriteLine($"Message: {exception.Message}");
-                Console.WriteLine($"StackTrace: {exception.StackTrace}");
-
                 LogError(exception);
             }
+            else if (e.ExceptionObject != null)
+            {
+                LogInternalError($"Unhandled non-Exception object: {e.ExceptionObject}");
+            }
+        }
+
+        public static void ThreadExceptionHandler(object sender, ThreadExceptionEventArgs e)
+        {
+            LogError(e.Exception);
+            try
+            {
+                MessageBox.Show(
+                    $"An unexpected error occurred:\n{e.Exception.Message}\n\nDetails were saved to log_file.txt.",
+                    "Ripify Error",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+            catch { }
+        }
+
+        public static void UnobservedTaskExceptionHandler(object? sender, UnobservedTaskExceptionEventArgs e)
+        {
+            LogError(e.Exception);
+            e.SetObserved();
         }
     }
 }

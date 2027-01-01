@@ -1,4 +1,4 @@
-﻿#pragma warning disable WFO1000
+#pragma warning disable WFO1000
 #nullable enable
 
 using System;
@@ -11,6 +11,7 @@ using System.Drawing.Text;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using Ripify.Helpers;
 
 namespace Ripify.GUI
 {
@@ -34,6 +35,57 @@ namespace Ripify.GUI
         public static readonly Color TextMuted = Color.FromArgb(94, 94, 108);
         public static readonly Color StatusOk = Color.FromArgb(34, 197, 94);
         public static readonly Color StatusWarn = Color.FromArgb(245, 158, 11);
+    }
+
+    internal static class RipGdi
+    {
+        public static readonly Font UiRegular8 = new("Segoe UI", 8f, FontStyle.Regular);
+        public static readonly Font UiRegular85 = new("Segoe UI", 8.5f, FontStyle.Regular);
+        public static readonly Font UiRegular875 = new("Segoe UI", 8.75f, FontStyle.Regular);
+        public static readonly Font UiBold725 = new("Segoe UI", 7.25f, FontStyle.Bold);
+        public static readonly Font UiBold775 = new("Segoe UI", 7.75f, FontStyle.Bold);
+        public static readonly Font UiBold9 = new("Segoe UI", 9f, FontStyle.Bold);
+        public static readonly Font UiBold925 = new("Segoe UI", 9.25f, FontStyle.Bold);
+        public static readonly Font UiBold10 = new("Segoe UI", 10f, FontStyle.Bold);
+        public static readonly Font MonoRegular825 = new("Consolas", 8.25f, FontStyle.Regular);
+        public static readonly Font MonoBold775 = new("Consolas", 7.75f, FontStyle.Bold);
+        public static readonly Font MonoBold8 = new("Consolas", 8f, FontStyle.Bold);
+        public static readonly Font MonoBold825 = new("Consolas", 8.25f, FontStyle.Bold);
+
+        public static readonly SolidBrush BgVinyl = new(RipPalette.BgVinyl);
+        public static readonly SolidBrush SurfaceRowAlt = new(RipPalette.SurfaceRowAlt);
+        public static readonly SolidBrush SurfaceBar = new(RipPalette.SurfaceBar);
+        public static readonly SolidBrush SurfaceElevated = new(RipPalette.SurfaceElevated);
+        public static readonly SolidBrush SurfaceHover = new(RipPalette.SurfaceHover);
+        public static readonly SolidBrush BorderHairline = new(RipPalette.BorderHairline);
+        public static readonly SolidBrush VinylRed = new(RipPalette.VinylRed);
+        public static readonly SolidBrush VinylRedBright = new(RipPalette.VinylRedBright);
+        public static readonly SolidBrush VinylRedTint = new(RipPalette.VinylRedTint);
+        public static readonly SolidBrush StatusOkTint = new(Color.FromArgb(20, 48, 30));
+        public static readonly SolidBrush StatusWarnTint = new(Color.FromArgb(52, 38, 16));
+        public static readonly SolidBrush StatusErrTint = new(Color.FromArgb(62, 20, 24));
+        public static readonly SolidBrush TextMuted = new(RipPalette.TextMuted);
+        public static readonly SolidBrush White = new(Color.White);
+        public static readonly SolidBrush WaveTrimBand = new(Color.FromArgb(34, RipPalette.VinylRed));
+        public static readonly SolidBrush WaveActiveUnplayed = new(Color.FromArgb(165, RipPalette.VinylRed));
+        public static readonly SolidBrush WaveDimmed = new(Color.FromArgb(52, 52, 64));
+        public static readonly SolidBrush WaveShade = new(Color.FromArgb(130, 8, 8, 10));
+        public static readonly SolidBrush MiniWaveUnplayed = new(Color.FromArgb(95, RipPalette.TextSecondary));
+
+        public static readonly Pen BorderHairlinePen = new(RipPalette.BorderHairline, 1f);
+        public static readonly Pen RowHairlinePen = new(Color.FromArgb(24, 24, 30), 1f);
+        public static readonly Pen WaveMidPen = new(Color.FromArgb(30, 30, 38), 1f);
+        public static readonly Pen IdleWavePen = new(RipPalette.BorderHairline, 2f);
+        public static readonly Pen PlayedWavePen = new(RipPalette.VinylRedBright, 2f);
+        public static readonly Pen PlayheadPen = new(Color.White, 1.5f);
+        public static readonly Pen TrimLinePen = new(RipPalette.VinylRedBright, 1.5f);
+        public static readonly Pen TrimLineHotPen = new(Color.White, 2f);
+        public static readonly Pen IconRingPen = new(Color.FromArgb(140, RipPalette.VinylRed), 1f);
+        public static readonly Pen MenuBorderHotPen = new(Color.FromArgb(140, RipPalette.VinylRed), 1f);
+        public static readonly Pen ChromeIconPen = new(RipPalette.TextSecondary, 1.5f);
+        public static readonly Pen ChromeIconHotPen = new(Color.White, 1.5f);
+
+        public static readonly RipMenuRenderer SharedMenuRenderer = new();
     }
 
     public static class RipDraw
@@ -89,20 +141,17 @@ namespace Ripify.GUI
 
         protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
         {
-            using SolidBrush b = new(RipPalette.SurfaceBar);
-            e.Graphics.FillRectangle(b, e.AffectedBounds);
+            e.Graphics.FillRectangle(RipGdi.SurfaceBar, e.AffectedBounds);
         }
 
         protected override void OnRenderImageMargin(ToolStripRenderEventArgs e)
         {
-            using SolidBrush b = new(RipPalette.SurfaceBar);
-            e.Graphics.FillRectangle(b, e.AffectedBounds);
+            e.Graphics.FillRectangle(RipGdi.SurfaceBar, e.AffectedBounds);
         }
 
         protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
         {
-            using (Pen p = new(RipPalette.BorderHairline, 1f))
-                e.Graphics.DrawRectangle(p, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
+            e.Graphics.DrawRectangle(RipGdi.BorderHairlinePen, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
 
             using LinearGradientBrush topEdge = new(
                 new Rectangle(1, 1, Math.Max(1, e.ToolStrip.Width - 2), 2),
@@ -119,13 +168,9 @@ namespace Ripify.GUI
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle rect = new(4, 1, Math.Max(1, e.Item.Width - 9), Math.Max(1, e.Item.Height - 3));
             using GraphicsPath path = RipDraw.RoundedRect(rect, 4);
-            using SolidBrush bg = new(RipPalette.VinylRedTint);
-            using Pen border = new(Color.FromArgb(140, RipPalette.VinylRed), 1f);
-            e.Graphics.FillPath(bg, path);
-            e.Graphics.DrawPath(border, path);
-
-            using SolidBrush accent = new(RipPalette.VinylRedBright);
-            e.Graphics.FillRectangle(accent, rect.X + 1, rect.Y + 4, 2, Math.Max(4, rect.Height - 8));
+            e.Graphics.FillPath(RipGdi.VinylRedTint, path);
+            e.Graphics.DrawPath(RipGdi.MenuBorderHotPen, path);
+            e.Graphics.FillRectangle(RipGdi.VinylRedBright, rect.X + 1, rect.Y + 4, 2, Math.Max(4, rect.Height - 8));
         }
 
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
@@ -170,10 +215,12 @@ namespace Ripify.GUI
 
         private void ApplyStudioStyle()
         {
-            Renderer = new RipMenuRenderer();
+            if (!ReferenceEquals(Renderer, RipGdi.SharedMenuRenderer))
+                Renderer = RipGdi.SharedMenuRenderer;
             BackColor = RipPalette.SurfaceBar;
             ForeColor = RipPalette.TextPrimary;
-            Font = new Font("Segoe UI", 8.75f, FontStyle.Regular);
+            if (!ReferenceEquals(Font, RipGdi.UiRegular875))
+                Font = RipGdi.UiRegular875;
             ShowImageMargin = false;
             ShowCheckMargin = false;
             ShowItemToolTips = true;
@@ -182,8 +229,8 @@ namespace Ripify.GUI
 
         protected override void OnOpening(CancelEventArgs e)
         {
-            if (Renderer is not RipMenuRenderer)
-                Renderer = new RipMenuRenderer();
+            if (!ReferenceEquals(Renderer, RipGdi.SharedMenuRenderer))
+                Renderer = RipGdi.SharedMenuRenderer;
             base.OnOpening(e);
         }
 
@@ -273,10 +320,8 @@ namespace Ripify.GUI
         private Rectangle _dragRect;
         private bool _hoverClose;
         private bool _hoverMin;
-        private bool _doneCreation;
         private bool _hasShown;
-        private bool _wmLmButtonDown;
-        private Message _dragMsg;
+        private Form? _hookedForm;
 
         private Image? _iconImage;
         [Category("Appearance Ripify"), DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
@@ -348,7 +393,8 @@ namespace Ripify.GUI
             ReleaseCapture();
             SendMessage(form.Handle, WM_NCLBUTTONDOWN, new nint(HT_CAPTION), nint.Zero);
 
-            if (source.Parent is RipWindowContainer container && container.SmartBounds)
+            RipWindowContainer? container = source as RipWindowContainer ?? source.Parent as RipWindowContainer;
+            if (container is { SmartBounds: true })
             {
                 Rectangle wa = Screen.FromControl(form).WorkingArea;
                 int x = Math.Clamp(form.Location.X, wa.X, Math.Max(wa.X, wa.Right - form.Width));
@@ -356,27 +402,25 @@ namespace Ripify.GUI
                 form.Location = new Point(x, y);
             }
         }
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            if (_doneCreation && Parent != null)
-                _dragMsg = Message.Create(Parent.Handle, 161, new nint(2), nint.Zero);
-            base.OnHandleCreated(e);
-        }
 
         protected override void OnParentChanged(EventArgs e)
         {
+            if (_hookedForm is not null)
+            {
+                _hookedForm.Shown -= OnParentFormShown;
+                _hookedForm = null;
+            }
+
             base.OnParentChanged(e);
             if (Parent is null) return;
 
-            _dragMsg = Message.Create(Parent.Handle, 161, new nint(2), nint.Zero);
             if (ParentForm is not null && !DesignMode)
             {
                 ParentForm.FormBorderStyle = FormBorderStyle.None;
                 ParentForm.BackColor = RipPalette.BgVinyl;
                 ParentForm.Shown += OnParentFormShown;
+                _hookedForm = ParentForm;
             }
-
-            _doneCreation = true;
         }
 
         private void OnParentFormShown(object? sender, EventArgs e)
@@ -444,9 +488,8 @@ namespace Ripify.GUI
 
                 if (_dragRect.Contains(e.Location))
                 {
-                    Capture = false;
-                    _wmLmButtonDown = true;
-                    DefWndProc(ref _dragMsg);
+                    BeginWindowDrag(this);
+                    return;
                 }
             }
             base.OnMouseDown(e);
@@ -464,18 +507,19 @@ namespace Ripify.GUI
             base.OnMouseLeave(e);
         }
 
-        protected override void WndProc(ref Message m)
+        protected override void Dispose(bool disposing)
         {
-            base.WndProc(ref m);
-            if (_wmLmButtonDown && m.Msg == 513)
+            if (disposing)
             {
-                _wmLmButtonDown = false;
-                if (!_smartBounds || Parent is null) return;
-                Rectangle wa = Screen.FromControl(Parent).WorkingArea;
-                int x = Math.Clamp(Parent.Location.X, wa.X, Math.Max(wa.X, wa.Right - Parent.Width));
-                int y = Math.Clamp(Parent.Location.Y, wa.Y, Math.Max(wa.Y, wa.Bottom - Parent.Height));
-                Parent.Location = new Point(x, y);
+                if (_hookedForm is not null)
+                {
+                    _hookedForm.Shown -= OnParentFormShown;
+                    _hookedForm = null;
+                }
+                _iconImage?.Dispose();
+                _iconImage = null;
             }
+            base.Dispose(disposing);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -489,8 +533,7 @@ namespace Ripify.GUI
 
             g.Clear(RipPalette.BgVinyl);
 
-            using (SolidBrush hdrBg = new(RipPalette.SurfaceBar))
-                g.FillRectangle(hdrBg, 0, 0, Width, HeaderHeight);
+            g.FillRectangle(RipGdi.SurfaceBar, 0, 0, Width, HeaderHeight);
 
             using (LinearGradientBrush topEdge = new(new Rectangle(0, 0, Math.Max(1, Width), 2), RipPalette.VinylRed, Color.FromArgb(60, RipPalette.VinylRed), 0f))
                 g.FillRectangle(topEdge, 0, 0, Width, 2);
@@ -509,8 +552,7 @@ namespace Ripify.GUI
                 }
                 g.Restore(st);
 
-                using Pen ringPen = new(Color.FromArgb(140, RipPalette.VinylRed), 1f);
-                g.DrawEllipse(ringPen, iconRect);
+                g.DrawEllipse(RipGdi.IconRingPen, iconRect);
 
                 titleX = iconRect.Right + 10;
             }
@@ -522,24 +564,20 @@ namespace Ripify.GUI
 
             if (!string.IsNullOrWhiteSpace(_versionText))
             {
-                using Font verFont = new("Consolas", 7.75f, FontStyle.Bold);
                 int verX = titleX + brandSz.Width + 6;
-                RipDraw.Text(g, _versionText, verFont, new Rectangle(verX, 2, 54, HeaderHeight - 1), RipPalette.TextMuted,
+                RipDraw.Text(g, _versionText, RipGdi.MonoBold775, new Rectangle(verX, 2, 54, HeaderHeight - 1), RipPalette.TextMuted,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
             }
 
-            using (Pen divPen = new(RipPalette.BorderHairline, 1f))
-            {
-                if (_navDividerX > 0 && _navDividerX < Width - 120)
-                    g.DrawLine(divPen, _navDividerX, 13, _navDividerX, HeaderHeight - 13);
+            if (_navDividerX > 0 && _navDividerX < Width - 120)
+                g.DrawLine(RipGdi.BorderHairlinePen, _navDividerX, 13, _navDividerX, HeaderHeight - 13);
 
-                if (_showChromeDivider && (_showMinimizeButton || _showCloseButton))
-                {
-                    int chromeLeft = _showMinimizeButton ? _minRect.Left : _closeRect.Left;
-                    int chromeDivX = chromeLeft - 8;
-                    if (chromeDivX > _navDividerX)
-                        g.DrawLine(divPen, chromeDivX, 13, chromeDivX, HeaderHeight - 13);
-                }
+            if (_showChromeDivider && (_showMinimizeButton || _showCloseButton))
+            {
+                int chromeLeft = _showMinimizeButton ? _minRect.Left : _closeRect.Left;
+                int chromeDivX = chromeLeft - 8;
+                if (chromeDivX > _navDividerX)
+                    g.DrawLine(RipGdi.BorderHairlinePen, chromeDivX, 13, chromeDivX, HeaderHeight - 13);
             }
 
             if (_showMinimizeButton)
@@ -547,10 +585,9 @@ namespace Ripify.GUI
                 if (_hoverMin)
                 {
                     using GraphicsPath mp = RipDraw.RoundedRect(_minRect, 5);
-                    using SolidBrush mb = new(RipPalette.SurfaceHover);
-                    g.FillPath(mb, mp);
+                    g.FillPath(RipGdi.SurfaceHover, mp);
                 }
-                using Pen minPen = new(_hoverMin ? Color.White : RipPalette.TextSecondary, 1.5f);
+                Pen minPen = _hoverMin ? RipGdi.ChromeIconHotPen : RipGdi.ChromeIconPen;
                 int y = _minRect.Y + _minRect.Height / 2 + 2;
                 g.DrawLine(minPen, _minRect.X + 12, y, _minRect.Right - 12, y);
             }
@@ -560,19 +597,17 @@ namespace Ripify.GUI
                 if (_hoverClose)
                 {
                     using GraphicsPath cp = RipDraw.RoundedRect(_closeRect, 5);
-                    using SolidBrush cb = new(RipPalette.VinylRed);
-                    g.FillPath(cb, cp);
+                    g.FillPath(RipGdi.VinylRed, cp);
                 }
-                using Pen closePen = new(_hoverClose ? Color.White : RipPalette.TextSecondary, 1.5f);
+                Pen closePen = _hoverClose ? RipGdi.ChromeIconHotPen : RipGdi.ChromeIconPen;
                 int cx = _closeRect.X + _closeRect.Width / 2;
                 int cy = _closeRect.Y + _closeRect.Height / 2;
                 g.DrawLine(closePen, cx - 5, cy - 5, cx + 5, cy + 5);
                 g.DrawLine(closePen, cx + 5, cy - 5, cx - 5, cy + 5);
             }
 
-            using Pen framePen = new(RipPalette.BorderHairline, 1f);
-            g.DrawLine(framePen, 0, HeaderHeight - 1, Width, HeaderHeight - 1);
-            g.DrawRectangle(framePen, 0, 0, Width - 1, Height - 1);
+            g.DrawLine(RipGdi.BorderHairlinePen, 0, HeaderHeight - 1, Width, HeaderHeight - 1);
+            g.DrawRectangle(RipGdi.BorderHairlinePen, 0, 0, Width - 1, Height - 1);
         }
     }
 
@@ -955,6 +990,16 @@ namespace Ripify.GUI
         private static extern int SetWindowTheme(nint hWnd, string pszSubAppName, string? pszSubIdList);
 
         private int _hoverIndex = -1;
+        private int _tooltipIndex = -1;
+        private readonly ToolTip _rowToolTip = new()
+        {
+            AutoPopDelay = 8000,
+            InitialDelay = 350,
+            ReshowDelay = 150,
+            ShowAlways = true
+        };
+        private Font? _cachedBoldTitleFont;
+        private Font? _cachedBoldSourceFont;
 
         public RipTrackList()
         {
@@ -986,6 +1031,7 @@ namespace Ripify.GUI
                 _hoverIndex = idx;
                 if (prev >= 0 && prev < Items.Count) Invalidate(GetItemRectangle(prev));
                 if (_hoverIndex >= 0 && _hoverIndex < Items.Count) Invalidate(GetItemRectangle(_hoverIndex));
+                UpdateHoverToolTip(_hoverIndex);
             }
             base.OnMouseMove(e);
         }
@@ -998,7 +1044,46 @@ namespace Ripify.GUI
                 _hoverIndex = -1;
                 Invalidate(GetItemRectangle(prev));
             }
+            UpdateHoverToolTip(-1);
             base.OnMouseLeave(e);
+        }
+
+        private void UpdateHoverToolTip(int index)
+        {
+            if (index == _tooltipIndex) return;
+            _tooltipIndex = index;
+
+            if (index < 0 || index >= Items.Count || Items[index] is not TrackInfo track || string.IsNullOrWhiteSpace(track.StatusMessage))
+            {
+                _rowToolTip.SetToolTip(this, string.Empty);
+                return;
+            }
+
+            _rowToolTip.SetToolTip(this, track.StatusMessage);
+        }
+
+        private Font GetTitleFont(bool selected)
+        {
+            if (!selected) return Font;
+            if (!ReferenceEquals(_cachedBoldSourceFont, Font) || _cachedBoldTitleFont == null)
+            {
+                _cachedBoldTitleFont?.Dispose();
+                _cachedBoldTitleFont = new Font(Font.FontFamily, Font.Size, FontStyle.Bold);
+                _cachedBoldSourceFont = Font;
+            }
+            return _cachedBoldTitleFont;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _rowToolTip.Dispose();
+                _cachedBoldTitleFont?.Dispose();
+                _cachedBoldTitleFont = null;
+                _cachedBoldSourceFont = null;
+            }
+            base.Dispose(disposing);
         }
 
         protected override void OnDrawItem(DrawItemEventArgs e)
@@ -1006,8 +1091,7 @@ namespace Ripify.GUI
             Graphics g = e.Graphics;
             if (e.Index < 0 || e.Index >= Items.Count)
             {
-                using SolidBrush emptyBg = new(RipPalette.BgVinyl);
-                g.FillRectangle(emptyBg, e.Bounds);
+                g.FillRectangle(RipGdi.BgVinyl, e.Bounds);
                 return;
             }
 
@@ -1016,59 +1100,90 @@ namespace Ripify.GUI
             bool selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
             bool hovered = e.Index == _hoverIndex && !selected;
 
-            Color rowBg = selected
-                ? RipPalette.VinylRedTint
-                : (hovered ? RipPalette.SurfaceElevated : (e.Index % 2 == 0 ? RipPalette.BgVinyl : RipPalette.SurfaceRowAlt));
-
-            using (SolidBrush bg = new(rowBg))
-                g.FillRectangle(bg, e.Bounds);
+            SolidBrush rowBrush = selected
+                ? RipGdi.VinylRedTint
+                : (hovered ? RipGdi.SurfaceElevated : (e.Index % 2 == 0 ? RipGdi.BgVinyl : RipGdi.SurfaceRowAlt));
+            g.FillRectangle(rowBrush, e.Bounds);
 
             if (selected)
-            {
-                using SolidBrush accent = new(RipPalette.VinylRedBright);
-                g.FillRectangle(accent, e.Bounds.X, e.Bounds.Y, 3, e.Bounds.Height);
-            }
+                g.FillRectangle(RipGdi.VinylRedBright, e.Bounds.X, e.Bounds.Y, 3, e.Bounds.Height);
 
-            using (Pen hair = new(Color.FromArgb(24, 24, 30), 1f))
-                g.DrawLine(hair, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+            g.DrawLine(RipGdi.RowHairlinePen, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
 
             Rectangle numRect = new(e.Bounds.X + 12, e.Bounds.Y, 32, e.Bounds.Height);
-            using (Font numFont = new("Consolas", 8.25f, selected ? FontStyle.Bold : FontStyle.Regular))
+            RipDraw.Text(g, (e.Index + 1).ToString("00"),
+                selected ? RipGdi.MonoBold825 : RipGdi.MonoRegular825,
+                numRect,
+                selected ? RipPalette.VinylRedBright : RipPalette.TextMuted,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+
+            object item = Items[e.Index];
+            TrackInfo? trackInfo = item as TrackInfo;
+            string titleText;
+            string artistText;
+
+            if (trackInfo != null)
             {
-                RipDraw.Text(g, (e.Index + 1).ToString("00"), numFont, numRect,
-                    selected ? RipPalette.VinylRedBright : RipPalette.TextMuted,
-                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+                titleText = !string.IsNullOrWhiteSpace(trackInfo.Title) ? trackInfo.Title : trackInfo.ToString();
+                artistText = trackInfo.Artist ?? string.Empty;
+            }
+            else
+            {
+                string raw = item?.ToString() ?? string.Empty;
+                titleText = raw;
+                artistText = string.Empty;
+                int split = raw.IndexOf(" - ", StringComparison.Ordinal);
+                if (split > 0 && split < raw.Length - 3)
+                {
+                    artistText = raw[..split].Trim();
+                    titleText = raw[(split + 3)..].Trim();
+                }
             }
 
-            string raw = Items[e.Index]?.ToString() ?? string.Empty;
-            string titleText = raw;
-            string artistText = string.Empty;
+            bool hasStatus = trackInfo != null && trackInfo.Status != TrackDownloadStatus.Idle;
+            int statusColW = hasStatus ? 76 : 0;
+            int rightEdge = e.Bounds.Right - 14;
 
-            int split = raw.IndexOf(" - ", StringComparison.Ordinal);
-            if (split > 0 && split < raw.Length - 3)
+            if (hasStatus && trackInfo != null)
             {
-                artistText = raw[..split].Trim();
-                titleText = raw[(split + 3)..].Trim();
+                (string badgeText, SolidBrush badgeBg, Color badgeFg) = trackInfo.Status switch
+                {
+                    TrackDownloadStatus.Queued => ("QUEUED", RipGdi.SurfaceElevated, RipPalette.TextMuted),
+                    TrackDownloadStatus.Searching => ("SEARCH…", RipGdi.StatusWarnTint, RipPalette.StatusWarn),
+                    TrackDownloadStatus.Downloading => ($"{Math.Clamp((int)Math.Round(trackInfo.ProgressPercent), 0, 100)}%", RipGdi.VinylRedTint, RipPalette.VinylRedBright),
+                    TrackDownloadStatus.Mastering => ("MASTER…", RipGdi.StatusWarnTint, RipPalette.StatusWarn),
+                    TrackDownloadStatus.Done => ("DONE", RipGdi.StatusOkTint, RipPalette.StatusOk),
+                    TrackDownloadStatus.Skipped => ("SKIPPED", RipGdi.SurfaceElevated, RipPalette.TextSecondary),
+                    TrackDownloadStatus.Failed => ("FAILED", RipGdi.StatusErrTint, RipPalette.VinylRedBright),
+                    _ => (string.Empty, RipGdi.SurfaceElevated, RipPalette.TextMuted)
+                };
+
+                Rectangle badgeRect = new(rightEdge - statusColW + 8, e.Bounds.Y + 6, statusColW - 8, Math.Max(16, e.Bounds.Height - 12));
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using GraphicsPath bp = RipDraw.RoundedRect(badgeRect, 4);
+                g.FillPath(badgeBg, bp);
+                g.SmoothingMode = SmoothingMode.Default;
+
+                RipDraw.Text(g, badgeText, RipGdi.UiBold725, badgeRect, badgeFg,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+
+                rightEdge -= statusColW + 6;
             }
 
             int titleX = numRect.Right + 16;
-            bool hasArtistCol = !string.IsNullOrEmpty(artistText) && e.Bounds.Width >= 460;
-            int artistColW = hasArtistCol ? 230 : 0;
-            int titleW = Math.Max(40, e.Bounds.Right - titleX - artistColW - (hasArtistCol ? 24 : 16));
+            bool hasArtistCol = !string.IsNullOrEmpty(artistText) && (rightEdge - titleX) >= 340;
+            int artistColW = hasArtistCol ? Math.Min(210, (rightEdge - titleX) / 3) : 0;
+            int titleW = Math.Max(40, rightEdge - titleX - artistColW - (hasArtistCol ? 12 : 4));
 
-            using (Font titleFont = new(Font.FontFamily, Font.Size, selected ? FontStyle.Bold : FontStyle.Regular))
-            {
-                RipDraw.Text(g, titleText, titleFont,
-                    new Rectangle(titleX, e.Bounds.Y, titleW, e.Bounds.Height),
-                    selected ? Color.White : RipPalette.TextPrimary,
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-            }
+            RipDraw.Text(g, titleText, GetTitleFont(selected),
+                new Rectangle(titleX, e.Bounds.Y, titleW, e.Bounds.Height),
+                selected ? Color.White : RipPalette.TextPrimary,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
 
             if (hasArtistCol)
             {
-                using Font artistFont = new("Segoe UI", 8.5f, FontStyle.Regular);
-                Rectangle artistRect = new(e.Bounds.Right - artistColW - 14, e.Bounds.Y, artistColW, e.Bounds.Height);
-                RipDraw.Text(g, artistText, artistFont, artistRect,
+                Rectangle artistRect = new(rightEdge - artistColW, e.Bounds.Y, artistColW, e.Bounds.Height);
+                RipDraw.Text(g, artistText, RipGdi.UiRegular85, artistRect,
                     selected ? Color.FromArgb(225, 195, 198) : RipPalette.TextSecondary,
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             }
@@ -1188,21 +1303,16 @@ namespace Ripify.GUI
             Graphics g = e.Graphics;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
-            using (SolidBrush bg = new(_isHovered ? RipPalette.SurfaceElevated : RipPalette.BgVinyl))
-                g.FillRectangle(bg, ClientRectangle);
+            g.FillRectangle(_isHovered ? RipGdi.SurfaceElevated : RipGdi.BgVinyl, ClientRectangle);
 
             if (_isHovered)
-            {
-                using SolidBrush accent = new(RipPalette.VinylRedBright);
-                g.FillRectangle(accent, 0, 10, 2, Height - 20);
-            }
+                g.FillRectangle(RipGdi.VinylRedBright, 0, 10, 2, Height - 20);
 
-            using (Pen divider = new(RipPalette.BorderHairline, 1f))
-                g.DrawLine(divider, 14, Height - 1, Width - 14, Height - 1);
+            g.DrawLine(RipGdi.BorderHairlinePen, 14, Height - 1, Width - 14, Height - 1);
 
             int textW = Math.Max(20, Width - 48);
-            using Font titleFont = new("Segoe UI", 9f, FontStyle.Bold);
-            using Font subFont = new("Segoe UI", 8f, FontStyle.Regular);
+            Font titleFont = RipGdi.UiBold9;
+            Font subFont = RipGdi.UiRegular8;
 
             if (string.IsNullOrWhiteSpace(_subtitle))
             {
@@ -1231,8 +1341,21 @@ namespace Ripify.GUI
 
     public class RipConsoleView : Control
     {
-        private readonly List<(string Timestamp, string Message, Color Color)> _entries = [];
+        private sealed class ConsoleEntry
+        {
+            public required string Timestamp;
+            public required string Message;
+            public required string PaddedMessage;
+            public Color Color;
+            public int MeasuredWidth;
+            public int CachedHeight;
+        }
+
+        private readonly List<ConsoleEntry> _entries = [];
         private const int MaxEntries = 500;
+        private int _layoutWidth = -1;
+        private int _cachedTotalHeight = 4;
+        private bool _layoutDirty = true;
 
         private int _scrollOffset;
         private int _maxScroll;
@@ -1260,10 +1383,19 @@ namespace Ripify.GUI
             string ts = $"[{DateTime.Now:HH:mm:ss}] ";
             bool wasAtBottom = _autoScroll || (_maxScroll - _scrollOffset <= 12);
 
-            _entries.Add((ts, message, color));
+            _entries.Add(new ConsoleEntry
+            {
+                Timestamp = ts,
+                Message = message,
+                PaddedMessage = new string(' ', ts.Length) + message,
+                Color = color,
+                MeasuredWidth = -1,
+                CachedHeight = 0
+            });
             if (_entries.Count > MaxEntries)
                 _entries.RemoveAt(0);
 
+            _layoutDirty = true;
             _autoScroll = wasAtBottom;
             Invalidate();
         }
@@ -1280,8 +1412,17 @@ namespace Ripify.GUI
             _entries.Clear();
             _scrollOffset = 0;
             _maxScroll = 0;
+            _cachedTotalHeight = 4;
+            _layoutDirty = false;
             _autoScroll = true;
             Invalidate();
+        }
+
+        protected override void OnFontChanged(EventArgs e)
+        {
+            _layoutWidth = -1;
+            _layoutDirty = true;
+            base.OnFontChanged(e);
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
@@ -1289,8 +1430,6 @@ namespace Ripify.GUI
             base.OnKeyDown(e);
             if (e.Control && e.KeyCode == Keys.C) CopyAllToClipboard();
         }
-
-        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); Focus(); }
 
         protected override void OnMouseWheel(MouseEventArgs e)
         {
@@ -1359,36 +1498,44 @@ namespace Ripify.GUI
             if (viewport.Width <= 10 || viewport.Height <= 10) return;
 
             int textMaxW = Math.Max(20, viewport.Width - 4);
-            int totalH = 4;
-            var measured = new List<(string Timestamp, string Message, Color Color, int Height)>(_entries.Count);
-
-            foreach (var entry in _entries)
+            if (_layoutDirty || _layoutWidth != textMaxW)
             {
-                SizeF sz = g.MeasureString(entry.Timestamp + entry.Message, Font, textMaxW);
-                int rowH = Math.Max(16, (int)Math.Ceiling(sz.Height) + 2);
-                measured.Add((entry.Timestamp, entry.Message, entry.Color, rowH));
-                totalH += rowH + 4;
+                int total = 4;
+                foreach (var entry in _entries)
+                {
+                    if (entry.MeasuredWidth != textMaxW)
+                    {
+                        SizeF sz = g.MeasureString(entry.Timestamp + entry.Message, Font, textMaxW);
+                        entry.CachedHeight = Math.Max(16, (int)Math.Ceiling(sz.Height) + 2);
+                        entry.MeasuredWidth = textMaxW;
+                    }
+                    total += entry.CachedHeight + 4;
+                }
+                _cachedTotalHeight = total;
+                _layoutWidth = textMaxW;
+                _layoutDirty = false;
             }
 
+            int totalH = _cachedTotalHeight;
             _maxScroll = Math.Max(0, totalH - viewport.Height);
             _scrollOffset = _autoScroll ? _maxScroll : Math.Clamp(_scrollOffset, 0, _maxScroll);
 
             GraphicsState st = g.Save();
             g.SetClip(viewport);
 
-            using SolidBrush tsBrush = new(RipPalette.TextMuted);
             int curY = viewport.Y - _scrollOffset;
 
-            foreach (var item in measured)
+            foreach (var item in _entries)
             {
-                if (curY + item.Height >= viewport.Top && curY <= viewport.Bottom)
+                int h = item.CachedHeight;
+                if (curY > viewport.Bottom) break;
+                if (curY + h >= viewport.Top)
                 {
-                    g.DrawString(item.Timestamp, Font, tsBrush, new PointF(viewport.X, curY));
+                    g.DrawString(item.Timestamp, Font, RipGdi.TextMuted, new PointF(viewport.X, curY));
                     using SolidBrush msgBrush = new(item.Color);
-                    string pad = new(' ', item.Timestamp.Length);
-                    g.DrawString(pad + item.Message, Font, msgBrush, new RectangleF(viewport.X, curY, textMaxW, item.Height + 4));
+                    g.DrawString(item.PaddedMessage, Font, msgBrush, new RectangleF(viewport.X, curY, textMaxW, h + 4));
                 }
-                curY += item.Height + 4;
+                curY += h + 4;
             }
 
             g.Restore(st);
@@ -1525,16 +1672,22 @@ namespace Ripify.GUI
         private static void DrawStepBtn(Graphics g, Rectangle r, string glyph, bool hover)
         {
             using GraphicsPath p = RipDraw.RoundedRect(r, 4);
-            using SolidBrush b = new(hover ? RipPalette.VinylRed : RipPalette.SurfaceBar);
-            g.FillPath(b, p);
-            using Font f = new("Segoe UI", 10f, FontStyle.Bold);
-            RipDraw.Text(g, glyph, f, r, hover ? Color.White : RipPalette.TextSecondary,
+            g.FillPath(hover ? RipGdi.VinylRed : RipGdi.SurfaceBar, p);
+            RipDraw.Text(g, glyph, RipGdi.UiBold10, r, hover ? Color.White : RipPalette.TextSecondary,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
     }
 
     public class RipNotesView : Control
     {
+        private readonly record struct NoteBlock(string Text, bool IsHeading, bool IsBullet, bool IsSpacer, int Height);
+        private readonly List<NoteBlock> _cachedBlocks = new();
+        private int _cachedLayoutWidth = -1;
+        private int _cachedTotalHeight;
+        private bool _blocksDirty = true;
+        private Font? _cachedHeadingFont;
+        private Font? _cachedHeadingSourceFont;
+
         private string _notesText = string.Empty;
         private int _scrollOffset;
         private int _maxScroll;
@@ -1553,6 +1706,7 @@ namespace Ripify.GUI
             {
                 _notesText = value ?? string.Empty;
                 _scrollOffset = 0;
+                _blocksDirty = true;
                 Invalidate();
             }
         }
@@ -1577,7 +1731,34 @@ namespace Ripify.GUI
             }
         }
 
-        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); Focus(); }
+        protected override void OnFontChanged(EventArgs e)
+        {
+            _blocksDirty = true;
+            _cachedLayoutWidth = -1;
+            base.OnFontChanged(e);
+        }
+
+        private Font GetHeadingFont()
+        {
+            if (!ReferenceEquals(_cachedHeadingSourceFont, Font) || _cachedHeadingFont == null)
+            {
+                _cachedHeadingFont?.Dispose();
+                _cachedHeadingFont = new Font(Font.FontFamily, Font.Size, FontStyle.Bold);
+                _cachedHeadingSourceFont = Font;
+            }
+            return _cachedHeadingFont;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _cachedHeadingFont?.Dispose();
+                _cachedHeadingFont = null;
+                _cachedHeadingSourceFont = null;
+            }
+            base.Dispose(disposing);
+        }
 
         protected override void OnMouseWheel(MouseEventArgs e)
         {
@@ -1647,43 +1828,50 @@ namespace Ripify.GUI
             Rectangle viewport = new(16, 12, Width - 32, Height - 24);
             if (viewport.Width <= 10 || viewport.Height <= 10) return;
 
-            string normalized = _notesText.Replace("\r\n", "\n").Replace('\r', '\n');
-            string[] rawLines = normalized.Split('\n');
-
-            using Font headingFont = new(Font.FontFamily, Font.Size, FontStyle.Bold);
+            Font headingFont = GetHeadingFont();
             const TextFormatFlags wrapFlags = TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix;
 
-            var blocks = new List<(string Text, bool IsHeading, bool IsBullet, bool IsSpacer, int Height)>(rawLines.Length);
-            int totalH = 0;
-
-            foreach (string line in rawLines)
+            if (_blocksDirty || _cachedLayoutWidth != viewport.Width)
             {
-                string trimmed = line.Trim();
-                if (trimmed.Length == 0)
+                _cachedBlocks.Clear();
+                string normalized = _notesText.Replace("\r\n", "\n").Replace('\r', '\n');
+                string[] rawLines = normalized.Split('\n');
+                int total = 0;
+
+                foreach (string line in rawLines)
                 {
-                    blocks.Add((string.Empty, false, false, true, 7));
-                    totalH += 7;
-                    continue;
+                    string trimmed = line.Trim();
+                    if (trimmed.Length == 0)
+                    {
+                        _cachedBlocks.Add(new NoteBlock(string.Empty, false, false, true, 7));
+                        total += 7;
+                        continue;
+                    }
+
+                    bool isHeading = trimmed.StartsWith('#');
+                    bool isBullet = !isHeading && (trimmed.StartsWith("- ") || trimmed.StartsWith("* ") || trimmed.StartsWith("• "));
+
+                    string clean = trimmed;
+                    if (isHeading) clean = clean.TrimStart('#').Trim();
+                    else if (isBullet) clean = clean[2..].Trim();
+
+                    clean = clean.Replace("**", string.Empty).Replace("__", string.Empty);
+
+                    int availW = isBullet ? Math.Max(20, viewport.Width - 14) : viewport.Width;
+                    Font useFont = isHeading ? headingFont : Font;
+                    Size measured = TextRenderer.MeasureText(g, clean, useFont, new Size(availW, int.MaxValue), wrapFlags);
+                    int rowH = Math.Max(16, measured.Height) + (isHeading ? 5 : 4);
+
+                    _cachedBlocks.Add(new NoteBlock(clean, isHeading, isBullet, false, rowH));
+                    total += rowH;
                 }
 
-                bool isHeading = trimmed.StartsWith('#');
-                bool isBullet = !isHeading && (trimmed.StartsWith("- ") || trimmed.StartsWith("* ") || trimmed.StartsWith("• "));
-
-                string clean = trimmed;
-                if (isHeading) clean = clean.TrimStart('#').Trim();
-                else if (isBullet) clean = clean[2..].Trim();
-
-                clean = clean.Replace("**", string.Empty).Replace("__", string.Empty);
-
-                int availW = isBullet ? Math.Max(20, viewport.Width - 14) : viewport.Width;
-                Font useFont = isHeading ? headingFont : Font;
-                Size measured = TextRenderer.MeasureText(g, clean, useFont, new Size(availW, int.MaxValue), wrapFlags);
-                int rowH = Math.Max(16, measured.Height) + (isHeading ? 5 : 4);
-
-                blocks.Add((clean, isHeading, isBullet, false, rowH));
-                totalH += rowH;
+                _cachedTotalHeight = total;
+                _cachedLayoutWidth = viewport.Width;
+                _blocksDirty = false;
             }
 
+            int totalH = _cachedTotalHeight;
             _maxScroll = Math.Max(0, totalH - viewport.Height);
             _scrollOffset = Math.Clamp(_scrollOffset, 0, _maxScroll);
 
@@ -1691,15 +1879,15 @@ namespace Ripify.GUI
             g.SetClip(viewport);
 
             int curY = viewport.Y - _scrollOffset;
-            using SolidBrush bulletBrush = new(RipPalette.VinylRedBright);
 
-            foreach (var b in blocks)
+            foreach (var b in _cachedBlocks)
             {
-                if (!b.IsSpacer && curY + b.Height >= viewport.Top && curY <= viewport.Bottom)
+                if (curY > viewport.Bottom) break;
+                if (!b.IsSpacer && curY + b.Height >= viewport.Top)
                 {
                     if (b.IsBullet)
                     {
-                        g.FillEllipse(bulletBrush, viewport.X + 2, curY + 6, 4, 4);
+                        g.FillEllipse(RipGdi.VinylRedBright, viewport.X + 2, curY + 6, 4, 4);
                         Rectangle r = new(viewport.X + 14, curY, Math.Max(20, viewport.Width - 14), b.Height);
                         TextRenderer.DrawText(g, b.Text, Font, r, RipPalette.TextSecondary, wrapFlags);
                     }
@@ -1904,6 +2092,13 @@ namespace Ripify.GUI
         private bool _hoverStart;
         private bool _hoverEnd;
 
+        private Bitmap? _baseWaveCache;
+        private Bitmap? _playedWaveCache;
+        private Size _cacheSize;
+        private int _cacheStartX = -1;
+        private int _cacheEndX = -1;
+        private float[]? _cachePeaksRef;
+
         private const int PadX = 12;
         private const int FooterH = 22;
 
@@ -1945,6 +2140,7 @@ namespace Ripify.GUI
                 if (Math.Abs(_trimStartSeconds - clamped) < 0.01) return;
                 _trimStartSeconds = clamped;
                 Invalidate();
+                TrimRangeChanged?.Invoke(this, EventArgs.Empty);
             }
         }
 
@@ -1959,6 +2155,7 @@ namespace Ripify.GUI
                 if (Math.Abs(_trimEndSeconds - clamped) < 0.01) return;
                 _trimEndSeconds = clamped;
                 Invalidate();
+                TrimRangeChanged?.Invoke(this, EventArgs.Empty);
             }
         }
 
@@ -2000,7 +2197,87 @@ namespace Ripify.GUI
             _positionSeconds = 0;
             _trimStartSeconds = 0;
             _trimEndSeconds = 0;
+            DisposeWaveCache();
             Invalidate();
+        }
+
+        private void DisposeWaveCache()
+        {
+            _baseWaveCache?.Dispose();
+            _baseWaveCache = null;
+            _playedWaveCache?.Dispose();
+            _playedWaveCache = null;
+            _cachePeaksRef = null;
+            _cacheSize = Size.Empty;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) DisposeWaveCache();
+            base.Dispose(disposing);
+        }
+
+        private void EnsureWaveCache(Rectangle wave, int startRel, int endRel)
+        {
+            if (_baseWaveCache != null &&
+                _playedWaveCache != null &&
+                _cacheSize == wave.Size &&
+                _cacheStartX == startRel &&
+                _cacheEndX == endRel &&
+                ReferenceEquals(_cachePeaksRef, _peaks))
+            {
+                return;
+            }
+
+            DisposeWaveCache();
+            if (wave.Width <= 0 || wave.Height <= 0 || _peaks.Length == 0)
+                return;
+
+            _baseWaveCache = new Bitmap(wave.Width, wave.Height);
+            _playedWaveCache = new Bitmap(wave.Width, wave.Height);
+
+            using Graphics gb = Graphics.FromImage(_baseWaveCache);
+            using Graphics gp = Graphics.FromImage(_playedWaveCache);
+
+            gb.Clear(RipPalette.SurfaceRowAlt);
+            gp.Clear(RipPalette.SurfaceRowAlt);
+
+            int midY = wave.Height / 2;
+            gb.DrawLine(RipGdi.WaveMidPen, 0, midY, wave.Width, midY);
+            gp.DrawLine(RipGdi.WaveMidPen, 0, midY, wave.Width, midY);
+
+            if (endRel > startRel)
+            {
+                gb.FillRectangle(RipGdi.WaveTrimBand, startRel, 0, endRel - startRel, wave.Height);
+                gp.FillRectangle(RipGdi.WaveTrimBand, startRel, 0, endRel - startRel, wave.Height);
+            }
+
+            int maxHalfH = Math.Max(4, wave.Height / 2 - 4);
+            const int barStep = 3;
+            int barCount = Math.Max(1, wave.Width / barStep);
+
+            for (int i = 0; i < barCount; i++)
+            {
+                int x = i * barStep;
+                int peakIdx = Math.Clamp((int)((i / (double)barCount) * _peaks.Length), 0, _peaks.Length - 1);
+                float amp = Math.Clamp(_peaks[peakIdx], 0.03f, 1.0f);
+                int halfH = Math.Max(2, (int)Math.Round(amp * maxHalfH));
+
+                bool insideTrim = x >= startRel && x <= endRel;
+                gb.FillRectangle(insideTrim ? RipGdi.WaveActiveUnplayed : RipGdi.WaveDimmed, x, midY - halfH, 2, halfH * 2);
+                if (insideTrim)
+                    gp.FillRectangle(RipGdi.VinylRedBright, x, midY - halfH, 2, halfH * 2);
+            }
+
+            if (startRel > 0)
+                gb.FillRectangle(RipGdi.WaveShade, 0, 0, startRel, wave.Height);
+            if (endRel < wave.Width)
+                gb.FillRectangle(RipGdi.WaveShade, endRel, 0, wave.Width - endRel, wave.Height);
+
+            _cacheSize = wave.Size;
+            _cacheStartX = startRel;
+            _cacheEndX = endRel;
+            _cachePeaksRef = _peaks;
         }
 
         private Rectangle GetWaveArea() =>
@@ -2133,16 +2410,12 @@ namespace Ripify.GUI
 
             Rectangle wave = GetWaveArea();
 
-            using (SolidBrush wbg = new(RipPalette.SurfaceRowAlt))
-                g.FillRectangle(wbg, wave);
-            using (Pen midPen = new(Color.FromArgb(30, 30, 38), 1f))
-                g.DrawLine(midPen, wave.Left, wave.Top + wave.Height / 2, wave.Right, wave.Top + wave.Height / 2);
-
             if (_durationSeconds <= 0 || _peaks.Length == 0)
             {
-                using Font emptyFont = new("Segoe UI", 8.75f, FontStyle.Regular);
+                g.FillRectangle(RipGdi.SurfaceRowAlt, wave);
+                g.DrawLine(RipGdi.WaveMidPen, wave.Left, wave.Top + wave.Height / 2, wave.Right, wave.Top + wave.Height / 2);
                 RipDraw.Text(g, "Load an audio file (MP3, WAV, FLAC, M4A, OPUS) to inspect waveform, trim, tag, or apply FFmpeg FX",
-                    emptyFont, wave, RipPalette.TextMuted,
+                    RipGdi.UiRegular875, wave, RipPalette.TextMuted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             }
             else
@@ -2151,80 +2424,55 @@ namespace Ripify.GUI
                 int endX = TimeToX(_trimEndSeconds, wave);
                 int playX = TimeToX(_positionSeconds, wave);
 
-                if (endX > startX)
+                EnsureWaveCache(wave, startX - wave.Left, endX - wave.Left);
+
+                if (_baseWaveCache != null)
                 {
-                    using SolidBrush band = new(Color.FromArgb(34, RipPalette.VinylRed));
-                    g.FillRectangle(band, startX, wave.Top, endX - startX, wave.Height);
-                }
+                    g.DrawImageUnscaled(_baseWaveCache, wave.Left, wave.Top);
 
-                int midY = wave.Top + wave.Height / 2;
-                int maxHalfH = Math.Max(4, wave.Height / 2 - 4);
-                int barStep = 3;
-                int barCount = Math.Max(1, wave.Width / barStep);
-
-                using SolidBrush activePlayed = new(RipPalette.VinylRedBright);
-                using SolidBrush activeUnplayed = new(Color.FromArgb(165, RipPalette.VinylRed));
-                using SolidBrush dimmedBrush = new(Color.FromArgb(52, 52, 64));
-
-                for (int i = 0; i < barCount; i++)
-                {
-                    int x = wave.Left + i * barStep;
-                    int peakIdx = Math.Clamp((int)((i / (double)barCount) * _peaks.Length), 0, _peaks.Length - 1);
-                    float amp = Math.Clamp(_peaks[peakIdx], 0.03f, 1.0f);
-                    int halfH = Math.Max(2, (int)Math.Round(amp * maxHalfH));
-
-                    bool insideTrim = x >= startX && x <= endX;
-                    SolidBrush b = !insideTrim ? dimmedBrush : (x <= playX ? activePlayed : activeUnplayed);
-                    g.FillRectangle(b, x, midY - halfH, 2, halfH * 2);
-                }
-
-                using (SolidBrush shade = new(Color.FromArgb(130, 8, 8, 10)))
-                {
-                    if (startX > wave.Left)
-                        g.FillRectangle(shade, wave.Left, wave.Top, startX - wave.Left, wave.Height);
-                    if (endX < wave.Right)
-                        g.FillRectangle(shade, endX, wave.Top, wave.Right - endX, wave.Height);
+                    int playedLeft = Math.Max(wave.Left, startX);
+                    int playedRight = Math.Min(endX, playX + 1);
+                    if (_playedWaveCache != null && playedRight > playedLeft)
+                    {
+                        GraphicsState st = g.Save();
+                        g.SetClip(new Rectangle(playedLeft, wave.Top, playedRight - playedLeft, wave.Height));
+                        g.DrawImageUnscaled(_playedWaveCache, wave.Left, wave.Top);
+                        g.Restore(st);
+                    }
                 }
 
                 DrawTrimHandle(g, startX, wave, isStart: true, highlight: _hoverStart || _dragMode == DragMode.TrimStart);
                 DrawTrimHandle(g, endX, wave, isStart: false, highlight: _hoverEnd || _dragMode == DragMode.TrimEnd);
+                g.DrawLine(RipGdi.PlayheadPen, playX, wave.Top, playX, wave.Bottom);
 
-                using (Pen playPen = new(Color.White, 1.5f))
-                    g.DrawLine(playPen, playX, wave.Top, playX, wave.Bottom);
-
-                using Font tf = new("Consolas", 8f, FontStyle.Bold);
                 int fy = wave.Bottom + 4;
                 int fh = FooterH - 4;
-                RipDraw.Text(g, $"IN  {FormatTime(_trimStartSeconds)}", tf,
+                RipDraw.Text(g, $"IN  {FormatTime(_trimStartSeconds)}", RipGdi.MonoBold8,
                     new Rectangle(wave.Left, fy, 130, fh), RipPalette.TextSecondary,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
 
                 string midLabel = $"{FormatTime(_positionSeconds)} / {FormatTime(_durationSeconds)}   (KEEP: {FormatTime(_trimEndSeconds - _trimStartSeconds)})";
-                RipDraw.Text(g, midLabel, tf,
+                RipDraw.Text(g, midLabel, RipGdi.MonoBold8,
                     new Rectangle(wave.Left + 130, fy, Math.Max(40, wave.Width - 260), fh), RipPalette.TextPrimary,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
 
-                RipDraw.Text(g, $"OUT  {FormatTime(_trimEndSeconds)}", tf,
+                RipDraw.Text(g, $"OUT  {FormatTime(_trimEndSeconds)}", RipGdi.MonoBold8,
                     new Rectangle(wave.Right - 130, fy, 130, fh), RipPalette.TextSecondary,
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
             }
 
-            using Pen borderPen = new(RipPalette.BorderHairline, 1f);
-            g.DrawRectangle(borderPen, wave.X, wave.Y, wave.Width - 1, wave.Height - 1);
-            g.DrawLine(borderPen, 0, Height - 1, Width, Height - 1);
+            g.DrawRectangle(RipGdi.BorderHairlinePen, wave.X, wave.Y, wave.Width - 1, wave.Height - 1);
+            g.DrawLine(RipGdi.BorderHairlinePen, 0, Height - 1, Width, Height - 1);
         }
 
         private static void DrawTrimHandle(Graphics g, int x, Rectangle wave, bool isStart, bool highlight)
         {
-            Color col = highlight ? Color.White : RipPalette.VinylRedBright;
-            using Pen linePen = new(col, highlight ? 2f : 1.5f);
-            g.DrawLine(linePen, x, wave.Top, x, wave.Bottom);
+            g.DrawLine(highlight ? RipGdi.TrimLineHotPen : RipGdi.TrimLinePen, x, wave.Top, x, wave.Bottom);
 
             Point[] tab = isStart
                 ? new[] { new Point(x, wave.Top), new Point(x + 8, wave.Top), new Point(x, wave.Top + 8) }
                 : new[] { new Point(x, wave.Top), new Point(x - 8, wave.Top), new Point(x, wave.Top + 8) };
-            using SolidBrush b = new(col);
-            g.FillPolygon(b, tab);
+            g.FillPolygon(highlight ? RipGdi.White : RipGdi.VinylRedBright, tab);
         }
     }
 
@@ -2380,6 +2628,11 @@ namespace Ripify.GUI
         private bool _isLoading;
         private bool _dragging;
 
+        private Bitmap? _baseCache;
+        private Bitmap? _playedCache;
+        private Size _cacheSize;
+        private float[]? _cachePeaksRef;
+
         [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public double DurationSeconds => _durationSeconds;
 
@@ -2418,12 +2671,25 @@ namespace Ripify.GUI
             Invalidate();
         }
 
-        public void SetWaveform(float[]? peaks, double durationSeconds)
+        public void SetDurationOnly(double durationSeconds)
+        {
+            _isLoading = false;
+            _peaks = Array.Empty<float>();
+            _durationSeconds = Math.Max(0, durationSeconds);
+            _positionSeconds = 0;
+            DisposeCache();
+            Invalidate();
+        }
+
+        public void SetWaveform(float[]? peaks, double durationSeconds, bool preservePosition = false)
         {
             _isLoading = false;
             _peaks = peaks ?? Array.Empty<float>();
             _durationSeconds = Math.Max(0, durationSeconds);
-            _positionSeconds = 0;
+            if (preservePosition && _durationSeconds > 0)
+                _positionSeconds = Math.Clamp(_positionSeconds, 0, _durationSeconds);
+            else
+                _positionSeconds = 0;
             Invalidate();
         }
 
@@ -2433,7 +2699,60 @@ namespace Ripify.GUI
             _peaks = Array.Empty<float>();
             _durationSeconds = 0;
             _positionSeconds = 0;
+            DisposeCache();
             Invalidate();
+        }
+
+        private void DisposeCache()
+        {
+            _baseCache?.Dispose();
+            _baseCache = null;
+            _playedCache?.Dispose();
+            _playedCache = null;
+            _cachePeaksRef = null;
+            _cacheSize = Size.Empty;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) DisposeCache();
+            base.Dispose(disposing);
+        }
+
+        private void EnsureCache(Size innerSize)
+        {
+            if (_baseCache != null && _playedCache != null && _cacheSize == innerSize && ReferenceEquals(_cachePeaksRef, _peaks))
+                return;
+
+            DisposeCache();
+            if (innerSize.Width <= 0 || innerSize.Height <= 0 || _peaks.Length == 0)
+                return;
+
+            _baseCache = new Bitmap(innerSize.Width, innerSize.Height);
+            _playedCache = new Bitmap(innerSize.Width, innerSize.Height);
+
+            using Graphics gb = Graphics.FromImage(_baseCache);
+            using Graphics gp = Graphics.FromImage(_playedCache);
+            gb.Clear(RipPalette.BgVinyl);
+            gp.Clear(RipPalette.BgVinyl);
+
+            int midY = innerSize.Height / 2;
+            int maxHalfH = Math.Max(2, innerSize.Height / 2 - 1);
+            const int step = 3;
+            int bars = Math.Max(1, innerSize.Width / step);
+
+            for (int i = 0; i < bars; i++)
+            {
+                int x = i * step;
+                int idx = Math.Clamp((int)((i / (double)bars) * _peaks.Length), 0, _peaks.Length - 1);
+                float amp = Math.Clamp(_peaks[idx], 0.08f, 1.0f);
+                int halfH = Math.Max(1, (int)Math.Round(amp * maxHalfH));
+                gb.FillRectangle(RipGdi.MiniWaveUnplayed, x, midY - halfH, 2, halfH * 2);
+                gp.FillRectangle(RipGdi.VinylRedBright, x, midY - halfH, 2, halfH * 2);
+            }
+
+            _cacheSize = innerSize;
+            _cachePeaksRef = _peaks;
         }
 
         private double XToTime(int x)
@@ -2488,51 +2807,53 @@ namespace Ripify.GUI
 
             Rectangle outer = new(0, 0, Width - 1, Height - 1);
             using GraphicsPath path = RipDraw.RoundedRect(outer, 4);
-            using (SolidBrush bg = new(RipPalette.BgVinyl))
-                g.FillPath(bg, path);
+            g.FillPath(RipGdi.BgVinyl, path);
 
             Rectangle inner = new(4, 3, Math.Max(4, Width - 8), Math.Max(4, Height - 6));
 
             if (_isLoading)
             {
-                using Font f = new("Segoe UI", 7.75f, FontStyle.Bold);
-                RipDraw.Text(g, "Loading audio preview...", f, inner, RipPalette.TextSecondary,
+                RipDraw.Text(g, "Loading audio preview...", RipGdi.UiBold775, inner, RipPalette.TextSecondary,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             }
-            else if (_durationSeconds <= 0 || _peaks.Length == 0)
+            else if (_durationSeconds <= 0)
             {
                 int midY = Height / 2;
-                using Pen idleLine = new(RipPalette.BorderHairline, 2f);
-                g.DrawLine(idleLine, inner.Left + 4, midY, inner.Right - 4, midY);
+                g.DrawLine(RipGdi.IdleWavePen, inner.Left + 4, midY, inner.Right - 4, midY);
             }
-            else
+            else if (_peaks.Length == 0)
             {
                 double playRatio = Math.Clamp(_positionSeconds / _durationSeconds, 0.0, 1.0);
                 int playX = inner.Left + (int)Math.Round(playRatio * inner.Width);
-                int midY = inner.Top + inner.Height / 2;
-                int maxHalfH = Math.Max(2, inner.Height / 2 - 1);
+                int midY = Height / 2;
+                g.DrawLine(RipGdi.IdleWavePen, inner.Left + 2, midY, inner.Right - 2, midY);
+                if (playX > inner.Left + 2)
+                    g.DrawLine(RipGdi.PlayedWavePen, inner.Left + 2, midY, Math.Min(inner.Right - 2, playX), midY);
+                g.DrawLine(RipGdi.PlayheadPen, playX, inner.Top + 2, playX, inner.Bottom - 2);
+            }
+            else
+            {
+                EnsureCache(inner.Size);
+                double playRatio = Math.Clamp(_positionSeconds / _durationSeconds, 0.0, 1.0);
+                int playX = inner.Left + (int)Math.Round(playRatio * inner.Width);
 
-                const int step = 3;
-                int bars = Math.Max(1, inner.Width / step);
-
-                using SolidBrush played = new(RipPalette.VinylRedBright);
-                using SolidBrush unplayed = new(Color.FromArgb(95, RipPalette.TextSecondary));
-
-                for (int i = 0; i < bars; i++)
+                if (_baseCache != null)
                 {
-                    int x = inner.Left + i * step;
-                    int idx = Math.Clamp((int)((i / (double)bars) * _peaks.Length), 0, _peaks.Length - 1);
-                    float amp = Math.Clamp(_peaks[idx], 0.08f, 1.0f);
-                    int halfH = Math.Max(1, (int)Math.Round(amp * maxHalfH));
-                    g.FillRectangle(x <= playX ? played : unplayed, x, midY - halfH, 2, halfH * 2);
+                    g.DrawImageUnscaled(_baseCache, inner.Left, inner.Top);
+                    int playedW = playX - inner.Left + 1;
+                    if (_playedCache != null && playedW > 0)
+                    {
+                        GraphicsState st = g.Save();
+                        g.SetClip(new Rectangle(inner.Left, inner.Top, Math.Min(inner.Width, playedW), inner.Height));
+                        g.DrawImageUnscaled(_playedCache, inner.Left, inner.Top);
+                        g.Restore(st);
+                    }
                 }
 
-                using Pen head = new(Color.White, 1.5f);
-                g.DrawLine(head, playX, inner.Top, playX, inner.Bottom);
+                g.DrawLine(RipGdi.PlayheadPen, playX, inner.Top, playX, inner.Bottom);
             }
 
-            using Pen border = new(RipPalette.BorderHairline, 1f);
-            g.DrawPath(border, path);
+            g.DrawPath(RipGdi.BorderHairlinePen, path);
         }
     }
 }

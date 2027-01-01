@@ -2,20 +2,20 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationIcon>iconripify.ico</ApplicationIcon>
-	<AssemblyVersion>2.2.0.0</AssemblyVersion>
-    <FileVersion>2.2.0.0</FileVersion>
+    <AssemblyVersion>3.1.0.0</AssemblyVersion>
+    <FileVersion>3.1.0.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>
     <None Remove="Executables\ffmpeg.exe" />
     <None Remove="Executables\ffprobe.exe" />
+    <None Remove="Executables\qjs.exe" />
     <None Remove="Executables\yt-dlp.exe" />
-    <None Remove="UserCFG.INI" />
   </ItemGroup>
 
   <ItemGroup>
@@ -25,16 +25,15 @@
   <ItemGroup>
     <EmbeddedResource Include="Executables\ffmpeg.exe" />
     <EmbeddedResource Include="Executables\ffprobe.exe" />
+    <EmbeddedResource Include="Executables\qjs.exe" Condition="Exists('Executables\qjs.exe')" />
     <EmbeddedResource Include="Executables\yt-dlp.exe" />
-    <EmbeddedResource Include="UserCFG.INI" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.VisualBasic" Version="10.3.0" />
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4126-prerelease" />
-    <PackageReference Include="System.Linq.Async" Version="6.0.1" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" />
+    <PackageReference Include="NAudio" Version="3.4.0" />
     <PackageReference Include="taglib-sharp-netstandard2.0" Version="2.1.0" />
-    <PackageReference Include="YoutubeExplode" Version="6.5.4" />
+    <PackageReference Include="YoutubeExplode" Version="6.6.5" />
   </ItemGroup>
 
   <ItemGroup>
