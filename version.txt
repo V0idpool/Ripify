@@ -1,65 +1,31 @@
-3.0.0.1
-# Ripify v3.0.0.1
+3.1.0.0
+# Ripify v3.1.0.0
 
-## YouTube Match Picker Crash Fix
-- Fixed an "Object reference not set to an instance of an object" crash when right-clicking a Spotify track and choosing Pick YouTube Match... The dialog was hooking SelectedIndexChanged and selecting the first row before the footer buttons were created.
-- Added null and empty URL guards when loading search candidates into the picker and when clicking Open in Browser.
+## Added
+- YouTube Music search. Ripify now searches `music.youtube.com` first before falling back to regular YouTube (no API key or extra packages needed). It tries the Songs filter first and retries unfiltered if nothing comes back. Added a "Prefer YouTube Music Search" toggle in Settings (on by default). If YT Music throws 3 HTTP errors in a row it backs off for 10 minutes and uses regular YouTube instead.
+- Sync Playlist & pinned playlists. Added a Sync Playlist dropdown right next to Fetch on the Queue tab so you can sync whatever playlist is loaded/pasted, pin or unpin playlists, or jump straight to Spotify Liked Songs. Pins save to `queue.json` with their last synced date and already-synced tracks. When you sync, it checks both your download folder and the saved list, then only loads and selects the new songs.
+- Optional Spotify sign-in and Liked Songs support. Added a Spotify Account option in the Session tab using the same WebView2 profile the scraper already uses (with Confirm Sign In and Sign Out). Also added support for `/collection/tracks` and a Fetch Liked Songs button in the Session tab so you can grab private playlists and liked songs without an API key.
+- 18 new built-in Audio Studio FX presets using stock FFmpeg filters (23 total now plus None, kept all 5 originals).
+- Custom FX preset builder. Click the new `FX...` button next to the preset dropdown in Studio to make your own presets with 12 sliders and 3 toggles (slider positions get saved so they reload when you edit them), clone any built-in preset to tweak it, or switch to raw mode and type/paste your own FFmpeg `-af` chain. Added a Test Filter button for a quick 0.1s FFmpeg check, and raw chains get validated before saving too. Everything saves to `fx_presets.json`, and heavy boosts automatically tack on a limiter (`alimiter=limit=0.95`).
+- Added a small note under the Output Format dropdown in Settings when FLAC or WAV is selected letting you know it's converted from the YouTube source, not native lossless.
 
-## Faster Preview Playback (No Quality Loss)
-- Previewing a track you already downloaded (.mp3, .m4a, .wav, or .aac) now plays straight off disk with no yt-dlp call or temp file. Already-downloaded .flac and .opus files decode straight to a cached temp WAV instead of re-downloading. Already-split local chapter files also play from 0:00 instead of jumping to or stopping at the old chapter timestamps.
-- Queue previews no longer wait to scan the entire file's waveform before starting playback. The mini waveform shows a seekable flat progress bar with a playhead right away, then swaps in the full waveform bars once the background scan finishes.
-- Added a session preview cache that keeps the last 12 preview files and their computed waveform peaks in %TEMP%\RipifyStudio, so switching back to a track you already previewed starts right away. The cache is still cleared on exit.
-- Trimmed unnecessary yt-dlp flags on preview downloads (--no-warnings, --no-part, --no-mtime, --no-write-subs, --no-write-thumbnail, --concurrent-fragments 4) and saved resolved Spotify preview URLs to queue.json so they are not looked up again. Audio quality is unchanged (same M4A abr<=128 stream selection and full 44.1 kHz stereo PCM fallback for WebM/Opus).
+## Changed
+- Rewrote the YouTube match scoring. It now normalizes accents and punctuation (leaving non-Latin text alone), strips out stuff like `(feat. ...)`, `Remastered`, and `Radio Edit` when comparing titles, scores multiple artists, matches compact names like `AC/DC` vs `ACDC`, and actually penalizes missing artist (-55) or missing title (-65).
+- Switched penalty terms from basic substring checks to whole-word matching so words like "live" don't dock songs like "Alive". Also checks the channel name for `karaoke` and `tribute`.
+- The +18 bonus for YouTube Music and `- Topic` channels now only applies if both the artist and title match with no unwanted penalty words.
+- If YouTube Music only gives weak matches (under 85), Ripify retries with a simplified query and pulls regular YouTube results too, merges them without duplicates, and ranks everything together.
+- Match picker dialog now adds a `YT Music` tag to the subtitle for YT Music audio hits, and updates the score badge colors to fit the new scale (85+ green, 50-84 amber, under 50 gray).
+- Audio Studio now pulls presets, filter strings, and speed factors from the new `AudioFxPresetStore`. Raw custom chains also parse `asetrate`/`atempo` values so fade-outs still land on the actual end of the track.
+- Studio FX dropdown now shows 12 items at a time and scrolls, shows the selected preset's short description in the status bar, and disables the `FX...` button while Studio is busy.
+- Clearing the queue no longer wipes out your pinned playlists in `queue.json`.
+- Minor layout tweaks: narrowed the URL box to 564px to fit the Sync Playlist button, tightened the 10 Session tab rows to 47px so the two new Spotify rows fit, and shifted the Settings controls down 18px to make room for the FLAC/WAV note.
 
-## Browser Cookie Fallback Caching
-- Fixed "Browser cookie read failed (Chrome), falling back to cookies.txt..." spamming the log and wasting an extra failed yt-dlp spawn on every track when a browser's cookie database is locked (like Chrome on Windows).
-- Once a browser cookie source fails with a lock or DPAPI error (and cookies.txt exists), Ripify now logs it once, switches the top-bar badge to Cookies OK (with a note in the Session tab showing the fallback is active), and routes all remaining downloads, previews, chapter lookups, and yt-dlp searches straight to cookies.txt for the rest of the session.
-- Saving Settings or clicking Reload Config on the Session tab resets the cache if you close your browser and want Ripify to try reading from it again.
-
-
-(Last Update)
-# Ripify v3.0.0.0
-
-## New Features
-- Added optional synced lyrics lookup via LRCLIB during tagging. Turn on Fetch Lyrics (LRCLIB) in Settings and toggle Save .lrc Sidecar File and Embed Lyrics in Audio Tags independently.
-- Added an alternate YouTube match picker. Right-click any queued Spotify track and choose Pick YouTube Match... to browse the top 5 scored results with channel name, duration, and match score, open any of them in your browser, or double-click / press Enter to lock it in before ripping.
-- Added Two-Pass Loudness Normalization under Settings (when Auto-Normalize is enabled). Runs an FFmpeg EBU R128 analysis pass first and applies linear gain on pass 2 to avoid dynamic pumping. Works on downloads, split chapters, Studio exports, and Studio batch runs (live Studio FX preview stays single-pass for speed), with automatic fallback to single-pass if measurement fails.
-- Added queue persistence (Remember Queue Across Restarts, on by default). Your loaded queue, playlist/collection name, and failed-track markers auto-save to queue.json and restore on launch so you can retry failed tracks without re-fetching.
-- Added token and subfolder naming presets in File Naming ({artist}/{album}/{track} - {title}, {artist}/{track} - {title}, {album}/{track} - {title}, {artist} - {title} ({year})) with path-traversal protection and Year / Disc # tag writing when available. Custom templates edited directly in settings.json are preserved.
-- Added Duplicate File Handling in Settings with Skip Existing, Overwrite, and Auto-Rename (2).
-- Added Export .m3u8 Playlist File to write a relative-path .m3u8 playlist when ripping 2 or more tracks.
-- Expanded the Settings window with vertical scrolling and dependent toggle states to fit the new options.
-
-## Audio Engine & Studio Upgrades
-- Replaced the legacy Windows MCI player (winmm.dll) with NAudio 3.4.0 (WaveOut + AudioFileReader). Audio playback errors now show the actual reason instead of failing silently.
-- Queue previews now prefer M4A (abr<=128) and scan waveform peaks directly with NAudio for .m4a, .mp3, .wav, and .aac instead of decoding full tracks into huge temp WAV files. WebM and Opus streams still fall back to FFmpeg decoding automatically.
-- Single-pass download and mastering: when Auto-Normalize or Auto-Trim Silence is enabled, yt-dlp grabs the raw audio stream and FFmpeg masters and encodes once instead of encoding twice (with a clean-encode fallback if filters fail). Applied to YouTube chapter album downloads as well.
-- Fixed FFmpeg filter order to run silenceremove -> FX -> loudnorm -> fade in -> fade out so loudness normalization stops boosting quiet fade tails. Fade-out uses a reverse-fade when silence trimming or speed FX (Slowed + Reverb, Nightcore) change track length (for clips up to 20 minutes).
-- Studio Remove Filters now updates live when changing FX presets, toggles, fades, or trim markers (including I / O hotkeys).
-- Studio Apply & Export now prompts you to save unsaved tag or cover art edits first so they are included in the exported file.
-- Non-overwrite Studio exports now increment (_studio, _studio_2, _studio_3) instead of silently overwriting an older _studio copy.
-- Studio batch processing can now be canceled (Batch Files... switches to Cancel Batch while running).
-
-## Queue, URL Routing & UI
-- The queue list now renders Title and Artist directly instead of splitting on " - " (which broke names containing dashes). Rows now show inline status badges (QUEUED, SEARCH..., %, MASTER..., DONE, SKIPPED, FAILED) with hover tooltips for skip and error details.
-- Fixed URL parsing and routing: added support for YouTube Shorts (/shorts/), /live/, /embed/, localized Spotify links (/intl-xx/), /embed/, legacy /user/{name}/playlist/{id}, and automatic expansion for spotify.link / spoti.fi short links.
-- Combined YouTube video and playlist links (watch?v=...&list=...) now ask whether to load the full playlist or just the single video. Unsupported URLs show a warning instead of getting sent to the Spotify scraper.
-- Added a Cancel button (and Escape shortcut) to the loading progress popup to abort long fetches and keep already-loaded tracks.
-- Added queue shortcuts: press Delete to remove selected tracks, double-click a row to preview, drag and drop URLs straight onto the Queue tab, and right-click downloaded tracks to Send to Studio.
-
-## Config, Performance & Portability
-- Upgraded to .NET 10 (net10.0-windows) and removed the Microsoft.VisualBasic dependency.
-- Replaced UserCFG.ini and ANSI Win32 INI calls with UTF-8 JSON (settings.json and recent.json), fixing corrupted non-ASCII download paths and repeated 14x disk reads/writes. Existing UserCFG.ini settings and recent links migrate automatically on first launch and the old file is kept as a backup.
-- Added centralized path handling: configs and logs stay next to Ripify.exe when writable (or when a portable.flag file is present), and automatically fall back to %LocalAppData%\Ripify in read-only folders. WebView2 scraper data now lives in %LocalAppData%\Ripify\WebView2.
-- Replaced the slow per-track substring duplicate scan with a single pre-flight HashSet index checked before the download sleep delay. Skips existing tracks without wasting time sleeping and fixes false-positive skips on short titles like "One" or "Home".
-- Cached rendered waveform bitmaps, shared GDI+ fonts/brushes/pens, and measured line heights in the Session log and Update notes views (and stopped both views from stealing focus on hover).
-- Debounced volume sliders (400 ms) and queue filtering (150 ms), throttled download progress updates, added a 128-image in-memory cover art cache, cached the parsed YouTube cookie header, reused resolved preview YouTube URLs and a single shared YoutubeClient, sped up WAV peak scanning, and moved first-run binary extraction off the UI thread.
-
-## Stability & Bug Fixes
-- Added a unified ProcessRunner using ArgumentList (no raw quote interpolation or flag injection), concurrent stdout/stderr draining to prevent 4 KB pipe deadlocks, timeouts, and process-tree cleanup on cancel. Removed --no-check-certificate so yt-dlp validates TLS certificates normally.
-- Fixed conditional embedding for Executables\qjs.exe, switched binary extraction to streamed temp-file writes, and updated chapter fetching to reuse the JS runtime check instead of a hardcoded path.
-- Canceling downloads now waits for active workers to finish before disposing tokens and semaphores. Chapter downloads now respect the concurrency limit and no longer double-count failures if a group fails partway through.
-- Added timeouts to the Spotify WebView2 scraper (30s init/navigation, 45s script inactivity, 5 min total) so a stalled page cannot trap the app behind the progress dialog.
-- Split yt-dlp updater timeouts (30s API, 10 min binary download), guarded against empty --version output, and added automatic rollback if swapping the executable fails.
-- Added thread-safe logging with FileShare.ReadWrite, 5 MB log rotation (log_file.1.txt), and global unhandled exception handlers.
-- Fixed GDI/handle leaks (ProgressForm, RipContextMenuStrip, RecentFilesManager, RipWindowContainer), rapid-click preview races, disposed-form crashes on async UI callbacks, delayed SmartBounds window clamping on drag drop, Windows reserved filename sanitization, exact .youtube.com cookie domain matching, and multi-monitor toast centering.
+## Fixed
+- YouTube Music parser wasn't checking if a track was an official audio track vs a regular music video when a video ID was already present. Now it checks both the overlay and title endpoints, pulls actual artist/channel links first, skips play/view counts and 4-digit years, and grabs the Top Result card.
+- Fixed the Spotify scraper stopping early on big playlists and Liked Songs:
+  - Swapped the fixed 1400px scroll jump for a smaller step based on viewport height (65%, between 240 and 720px) and added a wait loop (up to 3.5s) so rows finish loading before scrolling past them.
+  - Walks up from the actual tracklist row/grid to find the real scroll container (ignoring the sidebar) and re-checks if it stalls.
+  - Re-checks the expected track count on every scroll step and waits until it hits the bottom and stalls twice before stopping early.
+  - Waits up to 10s for the first rows to mount, counts scroll height growth and row index updates as progress, raises stall tolerance (up to 20 tries if still short of the total), and nudges the scroll up and down slightly on non-artist pages to wake up lazy-loading.
+  - Bumped max scroll loops to 3000 for playlists/Liked Songs (600 otherwise) and overall timeout from 5 to 15 minutes (45s idle timeout is unchanged).
+  - Detects redirects to `accounts.spotify.com` if you aren't signed in, skips oEmbed cover lookups for Liked Songs, defaults the name to "Liked Songs" if blank, and writes a quick summary line to `log_file.txt` when a scrape finishes.
